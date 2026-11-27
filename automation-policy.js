@@ -91,6 +91,17 @@ function planNormal(course) {
   return out;
 }
 
+function nextCycleBatch(normal, legendary) {
+  const active = normal[0];
+  const first = legendary.find(slot => !active || slot.sectionIndex < active.sectionIndex ||
+    (slot.sectionIndex === active.sectionIndex && slot.unitIndex < active.unitIndex));
+  if (!first) return { mode: 'normal', slots: active ? [active] : [] };
+  return {
+    mode: 'legendary',
+    slots: legendary.filter(slot => slot.sectionIndex === first.sectionIndex && slot.unitIndex === first.unitIndex),
+  };
+}
+
 function stopDecision({startedAt,startXp,currentXp,now=Date.now(),minutes,xp,inLesson=false,settled=true}) {
   if(!Number.isFinite(startedAt)||!Number.isFinite(startXp)||!Number.isFinite(currentXp))throw new Error('Missing measured time/XP');
   if(!(minutes>0||xp>0))throw new Error('Set a positive time or XP limit');
@@ -174,4 +185,4 @@ function shouldReloadForSession({ hasData = false, startedAt = null, now = Date.
   return now - startedAt > thresholdMs;
 }
 
-module.exports={classifyLevel,planCourse,planNormal,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession};
+module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession};

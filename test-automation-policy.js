@@ -20,6 +20,13 @@ test('path ordering and identities survive duplicate display names',()=>{
   assert.deepEqual(result.candidates.map(l=>l.id),['a','b','c']);assert.equal(result.candidates[0].levelIndex,0);
 });
 const base={startedAt:0,startXp:100,currentXp:100,now:0,minutes:15,xp:40};
+test('cycle completes the previous unit legendary before opening the next ordinary unit',()=>{
+  const previous={sectionIndex:3,unitIndex:77};
+  const current={sectionIndex:3,unitIndex:78};
+  const following={sectionIndex:4,unitIndex:79};
+  assert.deepEqual(policy.nextCycleBatch([current],[previous,current,following]),{mode:'legendary',slots:[previous]});
+  assert.deepEqual(policy.nextCycleBatch([current],[current,following]),{mode:'normal',slots:[current]});
+});
 test('time limit blocks a new lesson, but lets the current lesson settle',()=>{
   assert.equal(policy.stopDecision({...base,now:900000,inLesson:true}).action,'finish-and-settle-current');
   assert.equal(policy.stopDecision({...base,now:900000}).action,'stop');

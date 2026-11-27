@@ -166,7 +166,7 @@ async function runCase(options) {
     const onTarget = (li) => ({ courseId: 'C', sectionIndex: 3, unitIndex: 71, levelIndex: li, id: 'uuid-practice-71-' + li, type: 'practice', name: 'Course Practice 70' });
     result = await autoRunner.prepareDeferredRadio(page, async () => {}, {
       sectionIndex: 3, unitIndex: 71, levelIndex: 0, id: 's3u71l0', name: 'Le théâtre à Montréal',
-    }, onTarget);
+    }, onTarget, options.nextLevel);
   } catch (e) {
     error = e;
   } finally {
@@ -259,6 +259,13 @@ async function main() {
     assert.equal(r.result.radioDirect, true);
     assert.ok(r.logs.some((line) => line.includes('RADIO_DIRECT id=s3u71l0 entry="听力练习 +30 经验"')));
     assert.ok(!r.logs.some((line) => line.includes('RADIO_SKIPPED')));
+  });
+
+  await t('后继是宝箱，跳过不推进时，使用已确认的电台自身入口', async () => {
+    const r = await runCase({ hasLater: true, selfCount: 1, selfText: '听力练习 +60 经验',
+      unitText: 'Le théâtre à Montréal 听力练习 +60 经验', nextLevel: { type: 'chest' } });
+    assert.equal(r.error, null);
+    assert.equal(r.result.radioDirect, true);
   });
 
   await t('根本没有「稍后选择」入口 → RADIO_UNSUPPORTED', async () => {

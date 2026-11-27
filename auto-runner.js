@@ -61,6 +61,7 @@ async function solve(page, target, check) {
   let feedbackSince = null;
   let nodom = 0;
   let nomatchLogged = false;
+  let consecutiveUnmatched = 0;
   const progress = lessonGuard.createProgressGuard();
   // 电台专用：只有已确认的 radio-direct 入口才走配对分支，其他类型/入口不套
   if (target.slot.type === 'duo_radio' && target.radioDirect) {
@@ -174,6 +175,14 @@ async function solve(page, target, check) {
         if (['answered', 'next'].includes(result.status)) progress.touch();
         if ((result.status === 'waiting' || result.status === 'outside') && progress.expired()) {
           const snapshot = await lessonGuard.readPageState(page);
+          if (storyDebugEnabled()) {
+            const dom = await storyRunner.snapshot(page);
+            const questions = target.data.elements.map((q, index) => ({
+              index, type: q.type, options: storyRunner.optionsFor(q),
+            })).filter(q => q.options.length || !['LINE', 'HEADER'].includes(q.type));
+            storyDiag({ event: 'story-stalled', dom, questions });
+            await dumpStoryEndDom(page);
+          }
           throw lessonGuard.noProgressError(snapshot, progress);
         }
       }
@@ -194,7 +203,8 @@ async function solve(page, target, check) {
       const dom = await lessonRunner.readDom(page);
       // 单纯 DOM 存在不算进展：只有确认提交反馈/换题/换页才刷新计时（2026-11-20 s2u42l7 教训）
       if (dom && target.data) {
-        const result = await lessonRunner.step(page, target.data, check, lexemes);
+        const session = target.data;
+        const result = await lessonRunner.step(page, session, check, lexemes);
         if (result.status === 'waiting') {
           feedbackSince ??= Date.now();
           if (Date.now() - feedbackSince > 30000) throw new Error('等待普通课反馈或结算超时');
@@ -203,7 +213,10 @@ async function solve(page, target, check) {
         }
         if (['answered', 'skipped', 'advanced'].includes(result.status)) {
           progress.touch();
-          if (result.status === 'answered') answered++;
+          if (result.status === 'answered') {
+            answered++;
+            consecutiveUnmatched = 0;
+          }
           if (result.status === 'skipped') skippedCount++;
           console.log('LESSON_' + result.status.toUpperCase() + (result.type ? ' type=' + result.type : '')
             + (result.evidence ? ' evidence=' + result.evidence : ''));
@@ -238,36 +251,48 @@ async function solve(page, target, check) {
           if (stalled >= 20) {
             throw new Error('普通题停滞 ' + result.status + ' ' + (dom && dom.type));
           }
-        } else if (result.status === 'nomatch' && !nomatchLogged) {
-          // 第一次认不出题就把现场留下：页面选项/题干 + 题池里同题型候选（题干命中页面的排前面）
-          nomatchLogged = true;
-          const pools = core.collectChallenges(target.data || {});
-          const sameType = pools.filter((p) => core.normType(p.type) === core.normType(dom.type));
-          const inBox = sameType.filter((p) => p.prompt && dom.boxText.includes(p.prompt));
-          const near = [...inBox, ...sameType.filter((p) => !inBox.includes(p))].slice(0, 6).map((p) => ({
-            type: p.type, pool: p.__pool, prompt: p.prompt,
-            ans: core.textAnswers(p), opts: core.challengeOptions(p).slice(0, 12),
-
-            // gapFill 没有 prompt，句子只能从 displayTokens 看：这行是 s3u81l4 失配时缺的取证
-            dt: Array.isArray(p.displayTokens)
-              ? p.displayTokens.filter((t) => t && !t.isBlank).map((t) => t.text).join(' ').slice(0, 200)
-              : undefined,
-          }));
-          console.log('NOMATCH_DETAIL ' + JSON.stringify({
-            kind: result.kind, type: dom.type, hasInput: dom.hasInput,
-            options: (dom.options || []).slice(0, 24), boxText: (dom.boxText || '').slice(0, 300),
-            poolSize: pools.length, sameTypeCount: sameType.length, near,
-          }));
+        } else if (result.status === 'nomatch') {
+          if (target.data !== session) continue;
+          if (target.usingCachedSession) {
+            target.data = null;
+            target.usingCachedSession = false;
+            target.sessionReloaded = true;
+            target.startedAt = Date.now();
+            sawData = false;
+            console.log('SESSION_RELOAD_CACHE_MISMATCH type=' + dom.type);
+            await check();
+            await page.reload({ waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.waitForTimeout(2000);
+            continue;
+          }
+          if (++consecutiveUnmatched > 4 || progress.expired()) {
+            throw new Error('LESSON_SESSION_MISMATCH 连续无法匹配页面题目 type=' + dom.type);
+          }
+          if (!nomatchLogged) {
+            // 第一次无法匹配时记录页面和同题型候选。
+            nomatchLogged = true;
+            const pools = core.collectChallenges(session);
+            const sameType = pools.filter((p) => core.normType(p.type) === core.normType(dom.type));
+            const inBox = sameType.filter((p) => p.prompt && dom.boxText.includes(p.prompt));
+            const near = [...inBox, ...sameType.filter((p) => !inBox.includes(p))].slice(0, 6).map((p) => ({
+              type: p.type, pool: p.__pool, prompt: p.prompt,
+              ans: core.textAnswers(p), opts: core.challengeOptions(p).slice(0, 12),
+              // gapFill 没有 prompt，句子只能从 displayTokens 看：这行是 s3u81l4 失配时缺的取证
+              dt: Array.isArray(p.displayTokens)
+                ? p.displayTokens.filter((t) => t && !t.isBlank).map((t) => t.text).join(' ').slice(0, 200)
+                : undefined,
+            }));
+            console.log('NOMATCH_DETAIL ' + JSON.stringify({
+              kind: result.kind, type: dom.type, hasInput: dom.hasInput,
+              options: (dom.options || []).slice(0, 24), boxText: (dom.boxText || '').slice(0, 300),
+              poolSize: pools.length, sameTypeCount: sameType.length, near,
+            }));
+          }
           if (target.mode === 'normal' && await trySkip(page, check)) {
             skippedCount++;
             console.log('LESSON_SKIP_NOMATCH type=' + dom.type);
             stalled = 0;
           }
-        } else if (result.status === 'nomatch' && target.mode === 'normal' && await trySkip(page, check)) {
-          // 普通课的"新单词"教学题不在 session 里，点平台跳过继续
-          skippedCount++;
-          console.log('LESSON_SKIP_NOMATCH type=' + dom.type);
-          stalled = 0;
         } else if (result.status === 'clickfail' || result.status === 'fillfail') {
           // 点击/填框没成功必须可诊断：带上目标控件数量与异常，不能当成作答成功
           stalled++;
@@ -407,14 +432,10 @@ function storyDebugEnabled() {
 function storyDiag(event) {
   if (!storyDebugEnabled()) return;
   try {
-    const file = path.join(__dirname, 'story-end-debug.json');
-    let prev = [];
-    try {
-      const old = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (Array.isArray(old)) prev = old;
-    } catch {}
-    prev.push({ at: new Date().toISOString(), ...event });
-    fs.writeFileSync(file, JSON.stringify(prev, null, 2));
+    const dir = path.join(__dirname, 'story-debug');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'run-' + process.pid + '.jsonl'),
+      JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n');
   } catch {}
 }
 
@@ -721,7 +742,7 @@ async function waitForCourseScreen(page, tries = 12) {
 // 只有同一 unit 的正确后续节点打开、点「开始」成功、并且题目/挑战容器真的出现，
 // 才打唯一一条 RADIO_ADVANCED（带下一节点 id 和页面证据）。拿不到证据一律抛错，
 // 由外层按待处理记录（不记成功、本次运行不再重试这一关）。
-async function prepareDeferredRadio(page, check, slot, onTarget) {
+async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel) {
   await check();
   await page.goto(ORIGIN + '/learn', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
   // 学习路径是客户端渲染的，法语课常见要 7-9 秒才出现；3 秒时 unit 还不存在
@@ -744,13 +765,13 @@ async function prepareDeferredRadio(page, check, slot, onTarget) {
     for (let w = 0; w < 8; w++) {
       await page.waitForTimeout(1000);
       laterCount = await later.count().catch(() => 0);
-      if (laterCount) break;
+      if (laterCount && nextLevel?.type !== 'chest') break;
       const selfCount = await selfAll.count().catch(() => 0);
       picks = [];
       for (let i = 0; i < selfCount; i++) {
         const el = selfAll.nth(i);
         const text = String(await el.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
-        if (!text) continue;
+        if (!/^听力练习\s*\+\d+\s*经验$/.test(text)) continue;
         if (!(await el.isEnabled().catch(() => false))) continue;
         picks.push({ loc: el, text });
       }
@@ -768,9 +789,10 @@ async function prepareDeferredRadio(page, check, slot, onTarget) {
     }
     await check();
     await picks[0].loc.click({ timeout: 5000 });
-    await page.waitForURL((url) => url.origin === ORIGIN && url.pathname === '/lesson', { timeout: 25000 }).catch(() => {});
+    const isLessonRoute = url => url.origin === ORIGIN && /^\/lesson(?:\/|$)/.test(url.pathname);
+    await page.waitForURL(isLessonRoute, { waitUntil: 'commit', timeout: 25000 }).catch(() => {});
     await page.waitForTimeout(1000);
-    if (!/\/lesson/.test(page.url())) throw new Error('RADIO_NO_PROGRESS 电台自身入口未进入 /lesson');
+    if (!isLessonRoute(new URL(page.url()))) throw new Error('RADIO_NO_PROGRESS 电台自身入口未进入 /lesson');
     console.log('RADIO_DIRECT id=' + slot.id + ' entry=' + JSON.stringify(picks[0].text));
     return { url: new URL(page.url()), deferred: true, skipped: false, radioDirect: true };
   }
@@ -780,6 +802,7 @@ async function prepareDeferredRadio(page, check, slot, onTarget) {
   }
   const beforeUrl = page.url();
   const beforeText = await page.evaluate(() => (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 300)).catch(() => '');
+  await check();
   let clicked = false;
   try {
     await later.click({ timeout: 5000 });
@@ -825,6 +848,7 @@ async function prepareDeferredRadio(page, check, slot, onTarget) {
       throw new Error('RADIO_NEXT_IDENTITY_MISSING next=' + nextId);
     }
     const start = starts.first();
+    await check();
     try {
       await start.click({ timeout: 5000 });
     } catch (e) {
@@ -949,10 +973,10 @@ async function prepareByStoryNode(page, check, slot, level) {
   return { button: null, url, nodeEntry: true };
 }
 
-async function prepareNormal(page, check, slot, level, onTarget) {
+async function prepareNormal(page, check, slot, level, onTarget, nextLevel) {
   await check();
   if (slot && slot.type === 'story' && process.argv.includes('--node-entry')) return await prepareByStoryNode(page, check, slot, level);
-  if (slot && slot.type === 'duo_radio') return await prepareDeferredRadio(page, check, slot, onTarget);
+  if (slot && slot.type === 'duo_radio') return await prepareDeferredRadio(page, check, slot, onTarget, nextLevel);
   // 宝箱：/lesson 会回路径并显示「打开」，点掉就解锁下一节点（不给 XP）
   if (slot && slot.type === 'chest') {
     await page.goto(ORIGIN + '/learn', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
@@ -977,6 +1001,7 @@ async function prepareNormal(page, check, slot, level, onTarget) {
       if (opened) break;
     }
     if (!opened) throw new Error('宝箱没有「打开」入口');
+    await check();
     await clickSafe(page, open);
     // 打开后气泡里还会出现一个「开始」，点掉才走宝箱奖励动画并结算。
     // 2026-11-25 s3u84l3 取证：只点「打开」时 state 一直是 active，点「开始」后变 passed。
@@ -1010,20 +1035,48 @@ async function main() {
   const xp = numberArg('xp', 1);
   const fromSection = numberArg('from-section', 0) ?? 0;
   const fromUnit = numberArg('from-unit', 0) ?? 0;
+  const throughUnit = numberArg('through-unit', 0) ?? Infinity;
   const fromLevel = numberArg('from-level', 0) ?? 0;
   const maxLessons = numberArg('max-lessons', 1) ?? Infinity;
   if (!minutes && !xp) throw new Error('必须给 --minutes 或 --xp 上限');
 
-  const startedAt = Date.now();
+  const deadline = numberArg('deadline-ms', 1);
+  if (deadline && !minutes) throw new Error('--deadline-ms 需要 --minutes');
+  const startedAt = deadline ? deadline - minutes * 60_000 : Date.now();
   // --normal：从零做普通课（/lesson 进当前 active 节点）；默认刷传奇课
-  const mode = process.argv.includes('--normal') ? 'normal' : 'legendary';
+  let mode = process.argv.includes('--normal') ? 'normal' : 'legendary';
+  const cycle = process.argv.includes('--cycle');
   // 本次运行内确定进不去的节点（传奇入口已消失），不再重试
   const skipped = new Set();
   // 节点维度与批次维度的失败计数分开：同节点 2 次失败换节点，5 个不同节点连续失败才停
   const retry = policy.createRetryTracker();
-  const select = course => (mode === 'normal' ? policy.planNormal(course) : policy.planCourse(course).candidates).filter(slot =>
-    !skipped.has(slot.id) && !retry.skipped.has(slot.id) && slot.sectionIndex >= fromSection && slot.unitIndex >= fromUnit
-    && (slot.unitIndex !== fromUnit || slot.levelIndex >= fromLevel));
+  const entryEvidence = new Map();
+  const inScope = slot => slot.sectionIndex >= fromSection && slot.unitIndex >= fromUnit &&
+    slot.unitIndex <= throughUnit && (slot.unitIndex !== fromUnit || slot.levelIndex >= fromLevel);
+  const select = course => {
+    let slots;
+    if (cycle) {
+      const normal = policy.planNormal(course);
+      const completedUnits = new Set(course.pathSectioned.flatMap(section =>
+        (section.units || [])
+          .filter(unit => unit.levels?.length && unit.levels.every(level =>
+            level.state === 'passed' || policy.classifyLevel(level) === 'already-legendary'))
+          .map(unit => section.index + ':' + unit.unitIndex)));
+      const legendary = policy.planCourse(course).candidates.filter(slot =>
+        inScope(slot) && completedUnits.has(slot.sectionIndex + ':' + slot.unitIndex) &&
+        entryEvidence.get(slot.id) !== 'observed-absent');
+      const batch = policy.nextCycleBatch(normal, legendary);
+      if (batch.mode !== mode) console.log('CYCLE_MODE ' + batch.mode);
+      mode = batch.mode;
+      slots = batch.slots;
+      if (slots.some(slot => inScope(slot)) && slots.every(slot => skipped.has(slot.id) || retry.skipped.has(slot.id))) {
+        throw new Error('当前单元仍有未验收节点，停止推进');
+      }
+    } else {
+      slots = mode === 'normal' ? policy.planNormal(course) : policy.planCourse(course).candidates;
+    }
+    return slots.filter(slot => inScope(slot) && !skipped.has(slot.id) && !retry.skipped.has(slot.id));
+  };
   if (process.argv.includes('--dry-run')) {
     const course = JSON.parse(fs.readFileSync(path.join(__dirname, 'course-path.json'), 'utf8'));
     const queue = select(course);
@@ -1090,7 +1143,7 @@ async function main() {
           sessionCache.set((data.skillId || '') + '|' + (data.levelIndex ?? ''), data);
         }
       }
-      if (!target || target !== active || target.data) return;
+      if (!target || target !== active || (target.data && !target.usingCachedSession)) return;
       // 电台只用 elements 形状的 session；普通练习的 challenges session 不能占位，
       // 否则第二次走 radio-direct 时真正的电台 session 会被 !target.data 挡掉
       if (target.slot.type === 'duo_radio' && session && Array.isArray(data.elements)) {
@@ -1127,6 +1180,7 @@ async function main() {
         if (!matched) return;
         seenSessions.add(data.id);
         target.data = data;
+        target.usingCachedSession = false;
         console.log('LESSON_DATA type=' + target.slot.type + ' challenges=' + data.challenges.length + ' skillId=' + data.skillId + ' levelIndex=' + data.levelIndex);
       }
     } catch {
@@ -1182,7 +1236,6 @@ async function main() {
   };
 
   // 链口径（2026-11-19）：链头已金 / 整链已金 / pending 逐节点；入口证据三态运行时收集
-  const entryEvidence = new Map();
   const logChains = (course) => {
     try {
       const r = policy.chainReport(course, entryEvidence);
@@ -1206,7 +1259,14 @@ async function main() {
     let progress = initialProgress;
     const startXp = progress.xp;
     const courseId = progress.course.id;
+    if (process.argv.includes('--expected-french') && courseId !== 'DUOLINGO_FR_ZH-CN') {
+      throw new Error('当前课程不是法语');
+    }
     const budget = () => policy.stopDecision({ startedAt, startXp, currentXp: progress.xp, minutes, xp });
+    const checkBeforeEntry = async () => {
+      await check();
+      if (!budget().mayStartNext) throw new Error('RUN_BUDGET_REACHED');
+    };
     console.log('START xp=' + startXp + ' course=' + courseId);
     for (let completed = 0; completed < maxLessons;) {
       if (!budget().mayStartNext) {
@@ -1252,11 +1312,13 @@ async function main() {
             ? /^(LESSON|LEVEL_REVIEW|LEXEME_PRACTICE|UNIT_PRACTICE|LEXEME_REVIEW|UNIT_REVIEW)/.test(cached.type || '')
             : /^LEGENDARY/.test(cached.type || ''))) {
         active.data = cached;
+        active.usingCachedSession = true;
         seenSessions.add(cached.id);
         console.log('SESSION_CACHED type=' + cached.type + ' n=' + cached.challenges.length);
       }
       try {
-      const entry = mode === 'normal' ? await prepareNormal(page, check, slot, level, bindTarget) : await prepareByNode(page, slot, check);
+      const nextLevel = levelAt(progress.course, slot.sectionIndex, slot.unitIndex, slot.levelIndex + 1);
+      const entry = mode === 'normal' ? await prepareNormal(page, checkBeforeEntry, slot, level, bindTarget, nextLevel) : await prepareByNode(page, slot, checkBeforeEntry);
       if (mode !== 'normal') entryEvidence.set(slot.id, 'observed-present');
       console.log('ENTRY s' + slot.sectionIndex + 'u' + slot.unitIndex + 'l' + slot.levelIndex + ' ' + slot.name + ' → ' + entry.url.pathname + (entry.chest ? ' (chest)' : '') + (entry.skipped ? ' (radio-skip)' : '') + (entry.radioDirect ? ' (radio-direct)' : '') + (entry.entryLabel ? ' entry=' + JSON.stringify(entry.entryLabel) : ''));
       if (entry.radioDirect) active.radioDirect = true;
@@ -1265,7 +1327,7 @@ async function main() {
         lessonSlot = entry.nextSlot;
         console.log('RADIO_SWITCH_TARGET target=' + lessonSlot.id + ' type=' + lessonSlot.type);
       }
-      if (!budget().mayStartNext) {
+      if (entry.button && !budget().mayStartNext) {
         logChains(progress.course); console.log('STOP ' + JSON.stringify(budget()));
         return;
       }
@@ -1311,6 +1373,11 @@ async function main() {
       active = null;
       console.log('SETTLED id=' + lessonSlot.id + ' state=' + state + ' xp=' + progress.xp + ' delta=' + (progress.xp - before) + ' answered=' + answered + ' sessions=' + JSON.stringify(progress.node || null) + (lessonSlot.id !== slot.id ? ' origin=' + slot.id : '') + (entry.advanced ? ' radio=advanced next=' + entry.nextId : ''));
       } catch (error) {
+        if (error.message === 'RUN_BUDGET_REACHED') {
+          logChains(progress.course);
+          console.log('STOP ' + JSON.stringify(budget()));
+          return;
+        }
         // 故事题已全部答完、结束按钮不在或不可点：按用户约定收尾，不重试、不轮询
         if (/RADIO_QUIZ_BLOCKED|RADIO_TAP_PARTIAL/.test(error.message)) {
           keepOpen = true;
@@ -1338,9 +1405,9 @@ async function main() {
           console.log('NODE_ENTRY_STOP 一次收口，未进入课程');
           return;
         }
-        // radio 跳过失败/无推进证据：本次运行标记待处理，不再猜下一节点
+        // 按钮点击超时允许重读页面后再试一次。已经点过但没推进时不反复操作。
         const radioFail = RADIO_PENDING.exec(error.message);
-        if (radioFail) {
+        if (radioFail && radioFail[1] !== 'RADIO_SKIP_CLICK_FAILED') {
           skipped.add(slot.id);
           const detail = error.message.replace(new RegExp('^' + radioFail[1] + '\\s*'), '');
           console.log(radioFail[1] + ' id=' + slot.id + ' ' + detail);
@@ -1377,10 +1444,16 @@ async function main() {
         const fail = retry.fail(lessonSlot.id);
         console.log('NODE_FAIL id=' + slot.id + ' attempts=' + fail.attempts + ' streak=' + fail.streak + ' ' + error.message.slice(0, 100));
         if (fail.action === 'skip-node') {
+          skipped.add(slot.id);
           console.log('SKIP_NODE id=' + slot.id + ' 同一节点失败 ' + fail.attempts + ' 次，换下一个可达节点');
         }
         if (fail.stop === 'node-streak') throw new Error('连续 ' + fail.streak + ' 个不同节点失败，停止（最后：' + slot.id + '）');
         if (fail.stop === 'total-attempts') throw new Error('总尝试 ' + fail.totalAttempts + ' 次失败，停止（最后：' + slot.id + '）');
+        if (!budget().mayStartNext) {
+          logChains(progress.course);
+          console.log('STOP ' + JSON.stringify({ ...budget(), lastError: error.message }));
+          return;
+        }
         active = null;
         progress = await readProgress().catch(() => progress);
         await page.goto(ORIGIN + '/learn', { timeout: 45000 }).catch(() => {});

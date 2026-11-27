@@ -181,7 +181,7 @@ async function step(page, session, check = async () => {}, lexemes = null) {
   }
   // 新词形·选词填空：页面显示 patternSentences 模板句，靠它匹配，答案仍是 choices[correctIndex]
   if (!ch && core.normType(dom.type) === 'patternTapComplete') {
-    ch = core.matchByPattern(pools, dom.boxText, dom.type);
+    ch = core.matchByPattern(pools, dom.boxText, dom.type) || core.matchPatternBlank(pools, dom);
   }
   if (!ch) {
     // 选项集相同但答案不同的题（普通课"新单词"：同一个词表问"哪个是咖啡/茶"）靠题干消歧

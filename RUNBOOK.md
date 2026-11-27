@@ -6,12 +6,14 @@
 
 > **文档状态**：本文件是唯一运行手册。README 是使用入口；HANDOFF.md、AUTOMATION-PLAN.md、STORY-COURSE-HANDOFF.md、HANDOVER.md 是历史记录，不再维护。
 
-### 法语续跑进度（2026-11-21 00:17，北京时间）
+### 法语续跑进度（2026-11-27 15:24，北京时间）
 
-- 以本地实跑结算日志为准，最近一次确认的账号经验值为 **132678 XP**。
-- 第 75 单元传说批结束时，整链全金计数为 **76**，该批待处理数为 0。
-- 第 76 单元普通线已完成前两节点，电台节点已用页面入口延后并推进到后继节点。「Paris, Level 1」已通过全部 6 节。
-- 当前续跑点是第 76 单元故事「The Star of the Show」。故事题已答完，但浏览器关闭前未取到课程结算。续跑时先回读课程实际状态，再继续普通线和该单元可用的传说关卡。
+- 以本地实跑结算日志为准，最近一次确认的账号经验值为 **144924 XP**（`auto-cycle-fr-100min-2026-11-27T05-42-28-635Z.log`：`START xp=143144`、`STOP xpGain=1780`；`read-xp.js` 独立回读一致）。
+- 第 89、90 单元**全部节点已传奇**（电台、宝箱、unit_review 走链路连带），整链全金计数 **91**，pending 0。
+- 单元切换是平台自动的：第 89 单元 unit_review 通过后，第 90 单元 l0 从 `unit_test` 变 `active`，脚本没有点跳级/测试入口。
+- 电台两种形态都实测过：u89 的四台走「稍后选择」跳后继并验证后继结算；u90 l2 走「听力练习」直接完成电台本身（+60 XP）。
+- 当前续跑点是第 91 单元故事「The Art of Dining」（active 0/1）；第 91 单元 l0–l3 已 passed。
+- 只读回读断点：`node probe-french-units.js 3 89 90`（无头、不写进度、不点入口）。
 
 ---
 
@@ -82,6 +84,13 @@ node auto-runner.js --minutes 60 --from-unit 69 --from-level 1
 # 普通课模式：从零做当前 active 节点（每节 15-17 题、+15 XP；一个 skill 节点通常要 4 节才 passed）
 node auto-runner.js --normal --minutes 180 --max-lessons 4
 
+# 当前推荐：连续推进（普通线 → 整单元传说 → 自动进下一单元），有固定截止时间
+# 参数：<分钟> <起始单元>；包装器写 RUN_START/RUN_END，到点让手上这一关结算完再退
+node run-french-cycle.js 100 89
+
+# 只读回读指定单元的节点状态（不开有头窗口、不发写请求、不点入口）
+node probe-french-units.js 3 89 90
+
 # 只看队列，不开浏览器（用 course-path.json 快照，是 11-04 的旧数据，仅供粗看）
 node auto-runner.js --dry-run --minutes 60
 
@@ -112,7 +121,7 @@ cd /Users/fengzhao/Projects/duolingo && node auto-runner.js --minutes 180 2>&1 |
 - `skill` / `story`：`/lesson`，`LESSON` / `LEVEL_REVIEW` 会话，按 `skillId + crownLevelIndex` 匹配；一个 skill 通常要 4 节才 `passed`，成功判定用 **XP 到账**。
 - `practice`：`/lesson`，会话是 `LEXEME_PRACTICE`（Course Practice）或 `UNIT_PRACTICE`（Unit Practice），没有 skillId 可对。
 - `chest`：`/learn` 上点「打开」，不给 XP，节点变 `passed` 后解锁下一节点。
-- `duo_radio`：路径上点它；有「稍后选择」时点击，但**点击本身不算成功**。要再找**同一 unit 往后**第一个有 `<a data-test="skill-path-state-active …">开始 +10 经验</a>` 的节点，点「开始」前先数候选：多个「开始」同时可见且无法唯一对应到刚选中的节点时，记 `RADIO_NEXT_AMBIGUOUS` 且不点；唯一才点。点完后先确认仍在 `/lesson` 课程路由，再确认题目/挑战容器出现（`lesson-guard` 判定为 `question`），两者都满足才打唯一一条 `RADIO_ADVANCED id=… next=… evidence=question url=…`；结算日志带 `radio=advanced next=…`。拿不到证据都算待处理：无入口 `RADIO_UNSUPPORTED`、点「稍后选择」失败 `RADIO_SKIP_CLICK_FAILED`、点了完全没变化 `RADIO_SKIP_NO_CHANGE`、弹窗收起但没推进 `RADIO_NO_PROGRESS`、后续节点/开始点击失败 `RADIO_NEXT_CLICK_FAILED`、多个入口无法唯一对应 `RADIO_NEXT_AMBIGUOUS`、离开 `/lesson` 的误导航 `RADIO_WRONG_PAGE`；都本次运行标记待处理，不猜下一节点。
+- `duo_radio`：路径上点它。气泡里若恰好有一个「听力练习 +N 经验」入口，优先点它直接完成电台本身（`RADIO_DIRECT`，之后按电台 session 结算）；否则点「稍后选择」跳过后继节点，但**点击本身不算成功**。要再找**同一 unit 往后**第一个有 `<a data-test="skill-path-state-active …">开始 +10 经验</a>` 的节点，点「开始」前先数候选：多个「开始」同时可见且无法唯一对应到刚选中的节点时，记 `RADIO_NEXT_AMBIGUOUS` 且不点；唯一才点。点完后先确认仍在 `/lesson` 课程路由，再确认题目/挑战容器出现（`lesson-guard` 判定为 `question`），两者都满足才打唯一一条 `RADIO_ADVANCED id=… next=… evidence=question url=…`；结算日志带 `radio=advanced next=…`。拿不到证据都算待处理：无入口 `RADIO_UNSUPPORTED`、点「稍后选择」失败 `RADIO_SKIP_CLICK_FAILED`（允许重读页面再试一次）、点了完全没变化 `RADIO_SKIP_NO_CHANGE`、弹窗收起但没推进 `RADIO_NO_PROGRESS`、后续节点/开始点击失败 `RADIO_NEXT_CLICK_FAILED`、多个入口无法唯一对应 `RADIO_NEXT_AMBIGUOUS`、离开 `/lesson` 的误导航 `RADIO_WRONG_PAGE`；都本次运行标记待处理，不猜下一节点。
 
 单元测试入口是 `/lesson/unit/<unit+1>/test`（会话类型 `UNIT_TEST`，约 18 题，+50 XP）。
 

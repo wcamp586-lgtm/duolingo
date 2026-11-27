@@ -9,15 +9,18 @@ async function snapshot(page) {
   return page.evaluate(() => {
     const text = s => (s || '').replace(/\s+/g, ' ').trim();
     const visible = e => { const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'; };
-    const choices = [...document.querySelectorAll('li')].filter(visible)
-      .filter(e => e.querySelector('[data-test="stories-choice"]'))
-      .map(e => text(e.innerText));
+    const choiceRows = [...document.querySelectorAll('li')].filter(visible)
+      .filter(e => e.querySelector('[data-test="stories-choice"]'));
+    const choices = choiceRows.map(e => text(e.innerText));
+    const choiceElements = new Set(choiceRows.map(e => e.closest('[data-test="stories-element"]')));
+    const choiceElement = choiceElements.size === 1 ? choiceElements.values().next().value : null;
+    const questionText = text(choiceElement?.innerText);
     const tokens = [...document.querySelectorAll('button[data-test*="challenge-tap-token"]')].filter(visible)
       .map(e => ({ text:text(e.querySelector('[data-test="challenge-tap-token-text"]')?.textContent||e.innerText),disabled:e.disabled||e.getAttribute('aria-disabled')==='true' }));
     const buttons = [...document.querySelectorAll('button')].filter(visible)
       .map(e => ({text:text(e.innerText),test:e.dataset.test||'',disabled:e.disabled||e.getAttribute('aria-disabled')==='true'}));
     const next=document.querySelector('[data-test="stories-player-continue"]');
-    return {text:document.body.innerText||'',choices,tokens,buttons,
+    return {text:document.body.innerText||'',choices,questionText,tokens,buttons,
       story:!!next&&visible(next),nextEnabled:!!next&&visible(next)&&!next.disabled,
       nextText:next?text(next.innerText):''};
   });
@@ -38,8 +41,13 @@ function matchQuestion(sess, dom, completed = new Set()) {
   const observed = core.multiset(options.map(normalize));
   const hits = (sess.elements||[]).map((q,index)=>({q,index})).filter(({q,index})=>
     !completed.has(index)&&core.sameMultiset(observed,core.multiset(optionsFor(q).map(normalize))));
-  if(hits.length!==1)return null;
-  return hits[0];
+  if(hits.length===1)return hits[0];
+  const questionText = normalize(dom.questionText);
+  const byPrompt = hits.filter(({q}) => {
+    const prompt = normalize(core.tx(q.question));
+    return prompt && questionText.includes(prompt);
+  });
+  return byPrompt.length === 1 ? byPrompt[0] : null;
 }
 
 async function enabledNext(page) {

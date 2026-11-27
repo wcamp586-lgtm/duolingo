@@ -65,6 +65,14 @@ function buildPlan(ch) {
       .map((i, k) => ({ text: tx(list[i]), order: idx.length > 1 ? k + 1 : 0 }))
       .filter((p) => p.text);
   }
+  if (ch.type === 'orderTapComplete' && Array.isArray(ch.displayTokens)) {
+    const tokens = ch.displayTokens.filter(token => token?.isBlank).flatMap(token =>
+      tx(token).trim().split(/\s+/).filter(Boolean));
+    const available = multiset(challengeOptions(ch));
+    if ([...multiset(tokens)].every(([word, count]) => count <= (available.get(word) || 0))) {
+      return tokens.map((text, i) => ({ text, order: i + 1 }));
+    }
+  }
   return [];
 }
 
@@ -139,6 +147,27 @@ function matchByPattern(pools, boxText, domType) {
   if (!cands.length) return null;
   const sigs = new Set(cands.map((p) => planSig(p)));
   return sigs.size === 1 ? cands[0] : null;
+}
+
+// 新版选词题把正确词留空，最后一行题干对应会话里的完整 prompt。
+function matchPatternBlank(pools, dom) {
+  const words = text => (text || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const lines = dom.boxText.split(/\n/).map(line => line.trim()).filter(Boolean);
+  const options = new Set(dom.options.map(norm));
+  while (lines.length && options.has(norm(lines.at(-1)))) lines.pop();
+  const shown = words(lines.join(' '));
+  const matches = pools.filter(ch => {
+    if (normType(ch.type) !== 'patternTapComplete' ||
+        !sameMultiset(multiset(dom.options), multiset(challengeOptions(ch)))) return false;
+    const plan = buildPlan(ch);
+    const prompt = words(ch.prompt);
+    const answer = plan.length === 1 ? words(plan[0].text) : [];
+    const blank = answer.length === 1 ? prompt.indexOf(answer[0]) : -1;
+    if (blank <= 0 || blank >= prompt.length - 1 || blank !== prompt.lastIndexOf(answer[0])) return false;
+    const display = prompt.filter((_, index) => index !== blank);
+    return display.join(' ') === shown.slice(-display.length).join(' ');
+  });
+  return matches.length && new Set(matches.map(planSig)).size === 1 ? matches[0] : null;
 }
 
 // 页面选项可能是题目选项的整数倍重复（多邻国渲染两套布局）
@@ -384,4 +413,4 @@ function challengeFromLexemes(lexemes, domOptions) {
   return { id: 'lexemes|' + pairs.length, type: 'match', pairs, __pool: 'lexemes' };
 }
 
-module.exports = { planSig, challengeFromLexemes,  normType, matchByDisplay, matchByDisplayStrict, matchBySentence, challengeWordSequence, matchByPattern,  storiesPlan, storiesQuestions,  resolveChallenge, textAnswers, matchByPrompt,  isSubsetOf,  norm, normalizeText, tx, collectChallenges, challengeOptions, buildPlan, matchChallenge, multiset, sameMultiset, assignMarks, multipleOf };
+module.exports = { planSig, challengeFromLexemes,  normType, matchByDisplay, matchByDisplayStrict, matchBySentence, challengeWordSequence, matchByPattern, matchPatternBlank,  storiesPlan, storiesQuestions,  resolveChallenge, textAnswers, matchByPrompt,  isSubsetOf,  norm, normalizeText, tx, collectChallenges, challengeOptions, buildPlan, matchChallenge, multiset, sameMultiset, assignMarks, multipleOf };

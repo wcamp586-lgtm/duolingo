@@ -33,6 +33,15 @@ async function test(name, fn) { await fn(); passed++; console.log('  ✓ '+name)
   try {
     const page=await browser.newPage();
     await page.route('**/*',route=>route.abort());
+    await test('identical true/false options are resolved only by the active story prompt',async()=>{
+      const answers=[{text:'Non, c’est faux.'},{text:'Oui, c’est vrai.'}];
+      const current={type:'MULTIPLE_CHOICE',question:{text:'Lin dit qu’il fait froid.'},answers,correctAnswerIndex:1};
+      const later={type:'MULTIPLE_CHOICE',question:{text:'Lin a retrouvé sa clé.'},answers:[...answers].reverse(),correctAnswerIndex:1};
+      await page.setContent('<p>Lin a retrouvé sa clé.</p><div data-test="stories-element"><p>Lin dit qu’il fait froid.</p><ul><li><button data-test="stories-choice"></button>Non, c’est faux.</li><li><button data-test="stories-choice"></button>Oui, c’est vrai.</li></ul></div>');
+      const dom=await story.snapshot(page);
+      assert.equal(story.matchQuestion({elements:[current,later]},dom).q,current);
+      assert.equal(story.matchQuestion({elements:[current,later]},{...dom,questionText:''}),null);
+    });
     await test('clicks the empty stories-choice button beside the correct label, not hidden duplicates',async()=>{
       const q={type:'MULTIPLE_CHOICE',answers:[{text:'wrong'},{text:'right'}],correctAnswerIndex:1};
       await page.setContent('<div style="display:none"><li>right<button data-test="stories-choice"></button></li></div><ul><li><button data-test="stories-choice" onclick="window.wrong=true"></button>wrong</li><li><button data-test="stories-choice" onclick="document.querySelector(\'[data-test=stories-player-continue]\').disabled=false"></button><div>right</div></li></ul><button data-test="stories-player-continue" disabled>继续</button>');

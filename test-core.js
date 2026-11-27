@@ -393,5 +393,24 @@ t('新词形·选词填空：模板句不全出现时不猜', () => {
   assert.equal(c.matchByPattern(pools, 'Toi, tu déménages en juillet. Toi Moi', 'patternTapComplete'), null, '缺第二句应拒绝');
 });
 
+t('新词形选词：题干缺一个词时，按词序区分同选项的题', () => {
+  const choices = ['sommes', 'êtes'];
+  const pools = [
+    { type: 'patternTapComplete', prompt: 'Nous sommes arrivés en retard.', choices, correctIndex: 0 },
+    { type: 'patternTapComplete', prompt: 'Vous êtes revenus aujourd’hui ?', choices, correctIndex: 1 },
+  ];
+  const dom = { options: choices, boxText: "新词形\n选词填空\nNous sommes venus ensemble.\nVous êtes entrés quand ?\nVous\n \n revenus aujourd'hui ?\nsommes\nêtes" };
+  assert.equal(c.matchPatternBlank(pools, dom), pools[1]);
+  assert.equal(c.matchPatternBlank(pools, { ...dom, boxText: dom.boxText.replace('revenus', 'sortis') }), null);
+  assert.equal(c.matchPatternBlank([...pools, { ...pools[1], prompt: 'Vous sommes revenus aujourd’hui ?', correctIndex: 0 }], dom), null);
+});
+
+t('按顺序补词：使用会话标记的空缺词，保持两个词的次序', () => {
+  const challenge = { type: 'orderTapComplete', choices: ['déteste', 'le'],
+    displayTokens: [{ text: 'Son copain, je' }, { text: 'le', isBlank: true }, { text: 'déteste', isBlank: true }] };
+  assert.deepEqual(c.buildPlan(challenge), [{ text: 'le', order: 1 }, { text: 'déteste', order: 2 }]);
+  assert.deepEqual(c.buildPlan({ ...challenge, choices: ['le', 'détestes'] }), []);
+});
+
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
 process.exit(fail ? 1 : 0);

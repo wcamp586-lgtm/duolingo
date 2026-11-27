@@ -1,0 +1,272 @@
+{
+ "at": "2026-11-27T07:24:45.156Z",
+ "course": "DUOLINGO_FR_ZH-CN",
+ "xp": 144924,
+ "section": 3,
+ "levels": [
+  {
+   "unit": 89,
+   "l": 0,
+   "id": "46688f979d1f6fd5516a20b979921a99",
+   "type": "skill",
+   "state": "legendary",
+   "fin": 6,
+   "total": 6,
+   "name": "Baking, Level 0",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 1,
+   "id": "28e423d9c2808b3f394969395cbd4f21",
+   "type": "story",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "For Quality",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 2,
+   "id": "f09881bdd09c05f5a4c3b7b3d1dc5f45",
+   "type": "duo_radio",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "Le gâteau spécial",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 3,
+   "id": "868704f51288e7469c2abcaa80083943",
+   "type": "skill",
+   "state": "legendary",
+   "fin": 6,
+   "total": 6,
+   "name": "Baking, Level 1",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 4,
+   "id": "53d61f6e43940d49e0dbd8345aaa18fa",
+   "type": "story",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "The Secret Recipe…",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 5,
+   "id": "92aaca2b93975c5631b2d263ada0363f",
+   "type": "duo_radio",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "Desserts français",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 6,
+   "id": "edc936beadf220648720f8d03889d33c",
+   "type": "practice",
+   "state": "legendary",
+   "fin": 3,
+   "total": 3,
+   "name": "Course Practice 87",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 7,
+   "id": "303a2a7876f460e5f6885637a646d3c8",
+   "type": "chest",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "Chest 119",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 8,
+   "id": "f15886fe868d52641e689759c952cb28",
+   "type": "story",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "The Lemon Cake",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 9,
+   "id": "f4f919536e676d7a242903542c627d4d",
+   "type": "duo_radio",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "Gâteau en dix minutes",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 10,
+   "id": "23aa440841e8182a90cd0d6066daa4ae",
+   "type": "practice",
+   "state": "legendary",
+   "fin": 3,
+   "total": 3,
+   "name": "Unit Practice Level 90",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 11,
+   "id": "a19b4fb69337938673eceabe45a46c71",
+   "type": "duo_radio",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "Les biscuits volés",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 89,
+   "l": 12,
+   "id": "1c0b86fbb74620341c09ebad8eaee9db",
+   "type": "unit_review",
+   "state": "legendary",
+   "fin": 0,
+   "total": 1,
+   "name": "Unit Review 89",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 0,
+   "id": "94f2a24822fa7bf726222d9e5c312833",
+   "type": "skill",
+   "state": "legendary",
+   "fin": 6,
+   "total": 6,
+   "name": "Holidays, Level 0",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 1,
+   "id": "49bd1a7049149931d227bb95549fdce2",
+   "type": "story",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "An Unexpected New Year's Eve…",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 2,
+   "id": "cef8d9757f245b53614a48ec8ec38c65",
+   "type": "duo_radio",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "Le réveillon à Genève",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 3,
+   "id": "1015da7485a239b873363b0a6bb1d7c1",
+   "type": "chest",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "Chest 120",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 4,
+   "id": "a963ab379b677aa5877bef54d5d9149d",
+   "type": "skill",
+   "state": "legendary",
+   "fin": 6,
+   "total": 6,
+   "name": "Holidays, Level 1",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 5,
+   "id": "a34f03d6869dcde708b634def5e4041e",
+   "type": "story",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "The live dance",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 6,
+   "id": "33634e8754f171ace942333df1d97a0f",
+   "type": "duo_radio",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "La belle-famille",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 7,
+   "id": "65068fbd3ceadeadb496ecf48dc0dcef",
+   "type": "practice",
+   "state": "legendary",
+   "fin": 3,
+   "total": 3,
+   "name": "Course Practice 88",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 8,
+   "id": "ee64f461840b12cc89e81fb7b3fb8ee6",
+   "type": "practice",
+   "state": "legendary",
+   "fin": 3,
+   "total": 3,
+   "name": "Unit Practice Level 91",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 9,
+   "id": "b89abf74315c76ed9e5f838c0959b3ee",
+   "type": "chest",
+   "state": "legendary",
+   "fin": 1,
+   "total": 1,
+   "name": "Chest 121",
+   "nodeState": "legendary"
+  },
+  {
+   "unit": 90,
+   "l": 10,
+   "id": "cd7cfac8a72971b416db59ecc1fa60e4",
+   "type": "unit_review",
+   "state": "legendary",
+   "fin": 0,
+   "total": 1,
+   "name": "Unit Review 90",
+   "nodeState": "legendary"
+  }
+ ]
+}
