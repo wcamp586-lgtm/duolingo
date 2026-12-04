@@ -225,4 +225,20 @@ function settleOutcome({ mode = 'normal', wantState = 'passed', xpBefore = 0, xp
   return 'unconfirmed';
 }
 
-module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession,chooseBubble,settleOutcome};
+// 挂起节点复查（2026-12-04）：回读连续未确认的节点单元收尾时复查一次。
+// 只有「节点本身推进」才算成功——不能用全局 XP 差值，因为期间别的关卡也会涨 XP。
+function heldVerdict({ mode = 'normal', stateBefore = null, stateAfter = null, sessionsBefore = null, sessionsAfter = null } = {}) {
+  const done = mode === 'normal'
+    ? (stateAfter === 'passed' || stateAfter === 'legendary')
+    : stateAfter === 'legendary';
+  if (done) return 'advanced';
+  if (sessionsBefore && sessionsAfter) {
+    const finBefore = Number(sessionsBefore.finishedSessions ?? sessionsBefore.finished ?? 0);
+    const finAfter = Number(sessionsAfter.finishedSessions ?? sessionsAfter.finished ?? 0);
+    if (finAfter > finBefore) return 'advanced';
+  }
+  if (stateBefore && stateAfter && stateBefore !== stateAfter) return 'advanced';
+  return 'unconfirmed';
+}
+
+module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession,chooseBubble,settleOutcome,heldVerdict};

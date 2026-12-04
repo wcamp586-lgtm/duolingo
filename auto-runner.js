@@ -1149,6 +1149,11 @@ async function main() {
   const radioFallback = new Set();
   // 回读未确认单独计数：不占用 retry 的「同节点 2 次」额度
   const readbackFails = new Map();
+  // 回读连续未确认的节点：本段内「挂起」（先从队列移开），单元收尾时复查节点状态；
+  // 复查确认推进就恢复，仍未确认才按「未验收」停止（不允许带着未验收节点进下一单元）。
+  const heldNodes = new Map();
+  // 本次作答的基线（状态/已完成会话数），供挂起后复查判断「节点是否推进」
+  let attemptBaseline = null;
   // 节点维度与批次维度的失败计数分开：同节点 2 次失败换节点，5 个不同节点连续失败才停
   const retry = policy.createRetryTracker();
   const entryEvidence = new Map();
@@ -1383,6 +1388,38 @@ async function main() {
       await check();
       if (!budget().mayStartNext) throw new Error('RUN_BUDGET_REACHED');
     };
+    // 挂起节点复查：只在「单元收尾」时调用（队列里已没有别的可做节点，或批次被封）
+    const recheckHeldNodes = async () => {
+      if (!heldNodes.size) return 0;
+      let cleared = 0;
+      for (const [id, held] of [...heldNodes]) {
+        let verdict = 'unconfirmed';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await page.waitForTimeout(attempt === 0 ? 2000 : 4000);
+          progress = await readProgress(held.slot).catch(() => progress);
+          const stateAfter = findCourseLevel(progress.course, held.slot)?.state ?? null;
+          const sessionsAfter = nodeSessions(progress.course, held.slot);
+          verdict = policy.heldVerdict({
+            mode: held.mode,
+            stateBefore: held.stateBefore,
+            stateAfter,
+            sessionsBefore: held.sessionsBefore,
+            sessionsAfter,
+          });
+          console.log('HELD_NODE_RECHECK id=' + id + ' attempt=' + (attempt + 1) + ' verdict=' + verdict
+            + ' stateBefore=' + held.stateBefore + ' stateAfter=' + stateAfter
+            + ' sessionsBefore=' + JSON.stringify(held.sessionsBefore) + ' sessionsAfter=' + JSON.stringify(sessionsAfter));
+          if (verdict !== 'unconfirmed') break;
+        }
+        if (verdict !== 'unconfirmed') {
+          skipped.delete(id);
+          heldNodes.delete(id);
+          cleared++;
+          console.log('HELD_NODE_ACCEPTED id=' + id + ' verdict=' + verdict + '（复查确认推进，恢复该节点）');
+        }
+      }
+      return cleared;
+    };
     console.log('START xp=' + startXp + ' course=' + courseId);
     for (let completed = 0; completed < maxLessons;) {
       if (!budget().mayStartNext) {
@@ -1390,7 +1427,17 @@ async function main() {
         return;
       }
       if (progress.course.id !== courseId) throw new Error('当前课程已切换');
-      const slot = select(progress.course)[0];
+      let slot;
+      for (let pick = 0; pick < 3; pick++) {
+        try {
+          slot = select(progress.course)[0];
+          break;
+        } catch (error) {
+          // 挂起节点走到单元收尾：先复查节点状态（推进就恢复），仍未确认才按「未验收」停止。
+          if (!/当前单元仍有未验收节点/.test(error.message) || !heldNodes.size) throw error;
+          if (!(await recheckHeldNodes())) throw error;
+        }
+      }
       if (!slot) {
         logChains(progress.course);
         console.log('STOP 没有待做节点');
@@ -1469,6 +1516,7 @@ async function main() {
       const wantState = mode === 'normal' ? 'passed' : 'legendary';
       const sessionsBefore = nodeSessions(progress.course, lessonSlot);
       const stateBefore = findCourseLevel(progress.course, lessonSlot)?.state;
+      attemptBaseline = { id: lessonSlot.id, mode, stateBefore, sessionsBefore };
       for (let attempt = 0; attempt < 3; attempt++) {
         progress = await readProgress(lessonSlot);
         const levelState = findCourseLevel(progress.course, lessonSlot)?.state;
@@ -1513,8 +1561,15 @@ async function main() {
           active = null;
           progress = await readProgress().catch(() => progress);
           if (n >= 2) {
+            const base = attemptBaseline && attemptBaseline.id === lessonSlot.id ? attemptBaseline : null;
+            heldNodes.set(lessonSlot.id, {
+              slot: lessonSlot,
+              mode,
+              stateBefore: base ? base.stateBefore : null,
+              sessionsBefore: base ? base.sessionsBefore : null,
+            });
             skipped.add(lessonSlot.id);
-            console.log('SKIP_NODE_READBACK id=' + lessonSlot.id + ' 回读连续未确认 ' + n + ' 次，本次跳过');
+            console.log('HELD_NODE id=' + lessonSlot.id + ' 回读连续未确认 ' + n + ' 次，挂起；单元收尾时复查节点状态');
           }
           await page.goto(ORIGIN + '/learn', { timeout: 45000 }).catch(() => {});
           await page.waitForTimeout(1500);
