@@ -29,6 +29,15 @@ decide_next() {
   esac
 }
 
+# 启动检查：日志里必须同时有 RUN_START 和第一条 ENTRY 才算跑起来
+startup_ready() {
+  local l="$1"
+  [ -n "$l" ] && [ -f "$l" ] 2>/dev/null || return 1
+  grep -q '^RUN_START' "$l" 2>/dev/null || return 1
+  grep -q '^ENTRY' "$l" 2>/dev/null || return 1
+  return 0
+}
+
 if [ "$SELF_TEST" = "--self-test" ]; then
   fail=0
   check() { # name expected actual
@@ -37,9 +46,20 @@ if [ "$SELF_TEST" = "--self-test" ]; then
   check "0 且有时间 → continue" continue "$(decide_next 0 s3u96l12 '')"
   check "10 新节点 → restart-same" restart-same "$(decide_next 10 s3u95l9 s3u96l12)"
   check "10 同一节点两次 → stop" stop:same-node-blocked-twice "$(decide_next 10 s3u96l12 s3u96l12)"
+  check "30 新节点 → restart-same" restart-same "$(decide_next 30 s3u95l9 s3u96l12)"
   check "30 同一节点两次 → stop" stop:same-node-blocked-twice "$(decide_next 30 s3u96l12 s3u96l12)"
   check "20 → 立即停" stop:security "$(decide_next 20 s3u96l12 '')"
+  check "20 即使节点不同也立即停" stop:security "$(decide_next 20 s3u97l1 s3u96l12)"
   check "未知退出码 → 停" stop:unexpected-exit-1 "$(decide_next 1 s3u96l12 '')"
+  tmpd=$(mktemp -d)
+  printf 'RUN_START x\n' > "$tmpd/only-start.log"
+  printf 'RUN_START x\nENTRY s3u96l0 ...\n' > "$tmpd/ready.log"
+  : > "$tmpd/empty.log"
+  check "启动检查：只有 RUN_START 不算就绪" fail "$(startup_ready "$tmpd/only-start.log" && echo ok || echo fail)"
+  check "启动检查：RUN_START+ENTRY 算就绪" ok "$(startup_ready "$tmpd/ready.log" && echo ok || echo fail)"
+  check "启动检查：空文件不算就绪" fail "$(startup_ready "$tmpd/empty.log" && echo ok || echo fail)"
+  check "启动检查：3 分钟内无 ENTRY 判失败（由循环停止）" fail "$(startup_ready "$tmpd/only-start.log" && echo ok || echo fail)"
+  rm -rf "$tmpd"
   exit $fail
 fi
 
@@ -65,12 +85,32 @@ SEG_LOG=""
 CHILD_PID=""
 
 log() { echo "[$(date '+%F %T')] $*"; }
-notify() { osascript -e "display notification \"$1\" with title \"duolingo 长跑\"" >/dev/null 2>&1 || true; }
+# 通知三件套：系统通知 + 停止标记文件 + 声音，任何一个失效其余仍可确认。
+notify() {
+  local msg="$1"
+  osascript -e "display notification \"$msg\" with title \"duolingo 长跑\"" >/dev/null 2>&1
+  local osa=$?
+  if [ -f /System/Library/Sounds/Glass.aiff ]; then
+    afplay /System/Library/Sounds/Glass.aiff >/dev/null 2>&1 &
+  else
+    say "多邻国长跑结束" >/dev/null 2>&1 &
+  fi
+  log "NOTIFY osascript_rc=$osa msg=$msg"
+}
 
 on_exit() {
   local rc=$?
   [ -n "$LAST_SETTLEMENT" ] || LAST_SETTLEMENT="(无)"
-  log "DRIVER_EXIT rc=$rc reason=${STOP_REASON:-unknown} lastSettlement=$LAST_SETTLEMENT master=$MASTER"
+  local marker="$PROJ/STOPPED-$TS.txt"
+  {
+    echo "reason=${STOP_REASON:-unknown}"
+    echo "rc=$rc"
+    echo "at=$(date '+%F %T')"
+    echo "segs=$SEG_INDEX"
+    echo "lastSettlement=$LAST_SETTLEMENT"
+    echo "master=$MASTER"
+  } > "$marker" 2>/dev/null
+  log "DRIVER_EXIT rc=$rc reason=${STOP_REASON:-unknown} lastSettlement=$LAST_SETTLEMENT master=$MASTER marker=$marker"
   notify "长跑结束：${STOP_REASON:-unknown}（rc=$rc）日志 $(basename "$MASTER")"
   [ -n "$CHILD_PID" ] && kill -0 "$CHILD_PID" 2>/dev/null && kill "$CHILD_PID" 2>/dev/null
 }
@@ -114,9 +154,7 @@ while :; do
     if [ -z "$SEG_LOG" ]; then
       SEG_LOG=$(sed -n 's/^log=//p' "$SEG_OUT" 2>/dev/null | head -1)
     fi
-    if [ -n "$SEG_LOG" ] && [ -f "$SEG_LOG" ]; then
-      if grep -q '^RUN_START' "$SEG_LOG" 2>/dev/null && grep -q '^ENTRY' "$SEG_LOG" 2>/dev/null; then START_OK=1; break; fi
-    fi
+    if startup_ready "$SEG_LOG"; then START_OK=1; break; fi
     kill -0 "$CHILD_PID" 2>/dev/null || break
   done
   if [ "$START_OK" -ne 1 ]; then
