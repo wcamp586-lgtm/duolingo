@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# 多邻国法语长跑驱动：run-long.sh <总分钟数> <起始单元>
+# 循环到总截止时间，每段最多 300 分钟；按退出码决定继续/重启/停止。
+# 退出码约定：0 正常；10 节点级阻塞；20 账号安全类；30 停滞看门狗；其它为非预期。
+# 不用 set -e；trap EXIT 保证任何退出都发通知（原因/退出码/最后结算/日志路径）。
+set -u -o pipefail
+PROJ="/Users/fengzhao/Projects/duolingo"
+TOTAL_MIN="${1:-}"
+FROM_UNIT="${2:-}"
+SELF_TEST="${3:-}"
+
+usage() { echo "用法：run-long.sh <1-1440 总分钟数> <起始单元> [--self-test]"; }
+
+# ---------- 决策函数（可离线自测） ----------
+# 入参：段退出码、本段最后一个 ENTRY 节点键、上一次阻塞节点键
+# 输出：continue | restart-same | stop:<reason>
+decide_next() {
+  local code="$1" node="$2" prev="$3"
+  case "$code" in
+    0) echo continue ;;
+    20) echo "stop:security" ;;
+    10|30)
+      if [ -n "$node" ] && [ "$node" = "$prev" ]; then
+        echo "stop:same-node-blocked-twice"
+      else
+        echo restart-same
+      fi ;;
+    *) echo "stop:unexpected-exit-$code" ;;
+  esac
+}
+
+if [ "$SELF_TEST" = "--self-test" ]; then
+  fail=0
+  check() { # name expected actual
+    if [ "$2" = "$3" ]; then echo "  ✓ $1"; else echo "  ✗ $1 -> got $3 want $2"; fail=1; fi
+  }
+  check "0 且有时间 → continue" continue "$(decide_next 0 s3u96l12 '')"
+  check "10 新节点 → restart-same" restart-same "$(decide_next 10 s3u95l9 s3u96l12)"
+  check "10 同一节点两次 → stop" stop:same-node-blocked-twice "$(decide_next 10 s3u96l12 s3u96l12)"
+  check "30 同一节点两次 → stop" stop:same-node-blocked-twice "$(decide_next 30 s3u96l12 s3u96l12)"
+  check "20 → 立即停" stop:security "$(decide_next 20 s3u96l12 '')"
+  check "未知退出码 → 停" stop:unexpected-exit-1 "$(decide_next 1 s3u96l12 '')"
+  exit $fail
+fi
+
+if ! [ "${TOTAL_MIN:-x}" -gt 0 ] 2>/dev/null || [ "${TOTAL_MIN:-0}" -gt 1440 ]; then
+  usage; exit 2
+fi
+if ! [ "${FROM_UNIT:-x}" -ge 0 ] 2>/dev/null; then
+  usage; exit 2
+fi
+
+cd "$PROJ" || exit 2
+export PATH="$HOME/.local/nodejs/bin:$PATH"
+TS=$(date +%Y%m%d-%H%M%S)
+MASTER="$PROJ/auto-long-$TS.log"
+exec >>"$MASTER" 2>&1
+
+DEADLINE=$(( $(date +%s) + TOTAL_MIN * 60 ))
+STOP_REASON=""
+LAST_NODE=""
+SEG_INDEX=0
+LAST_SETTLEMENT=""
+SEG_LOG=""
+CHILD_PID=""
+
+log() { echo "[$(date '+%F %T')] $*"; }
+notify() { osascript -e "display notification \"$1\" with title \"duolingo 长跑\"" >/dev/null 2>&1 || true; }
+
+on_exit() {
+  local rc=$?
+  [ -n "$LAST_SETTLEMENT" ] || LAST_SETTLEMENT="(无)"
+  log "DRIVER_EXIT rc=$rc reason=${STOP_REASON:-unknown} lastSettlement=$LAST_SETTLEMENT master=$MASTER"
+  notify "长跑结束：${STOP_REASON:-unknown}（rc=$rc）日志 $(basename "$MASTER")"
+  [ -n "$CHILD_PID" ] && kill -0 "$CHILD_PID" 2>/dev/null && kill "$CHILD_PID" 2>/dev/null
+}
+trap on_exit EXIT
+trap 'STOP_REASON="signal-SIGINT"; exit 130' INT
+trap 'STOP_REASON="signal-SIGTERM"; exit 143' TERM
+
+if [ ! -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
+  STOP_REASON="no-system-chrome"; log "PREFLIGHT_FAIL no chrome"; exit 1
+fi
+if pgrep -f 'duolingo/profile' >/dev/null 2>&1; then
+  STOP_REASON="profile-busy-before-start"; log "PREFLIGHT_FAIL profile busy"; exit 1
+fi
+caffeinate -dims -w $$ &
+log "DRIVER_START totalMin=$TOTAL_MIN fromUnit=$FROM_UNIT deadline=$(date -r "$DEADLINE" '+%F %T')"
+
+wait_profile_free() {
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    pgrep -f 'duolingo/profile' >/dev/null 2>&1 || return 0
+    sleep 5
+  done
+  return 1
+}
+
+while :; do
+  NOW=$(date +%s)
+  REMAIN=$(( (DEADLINE - NOW) / 60 ))
+  if [ "$REMAIN" -lt 1 ]; then STOP_REASON="time-up"; log "DRIVER_TIME_UP"; break; fi
+  SEG=$(( REMAIN > 300 ? 300 : REMAIN ))
+  SEG_INDEX=$(( SEG_INDEX + 1 ))
+  log "SEG_START n=$SEG_INDEX min=$SEG fromUnit=$FROM_UNIT"
+
+  SEG_OUT="/tmp/duo-long-seg-$TS-$SEG_INDEX.out"
+  node run-french-cycle.js "$SEG" "$FROM_UNIT" >"$SEG_OUT" 2>&1 &
+  CHILD_PID=$!
+
+  SEG_LOG=""
+  START_OK=0
+  for _ in $(seq 1 36); do
+    sleep 5
+    if [ -z "$SEG_LOG" ]; then
+      SEG_LOG=$(sed -n 's/^log=//p' "$SEG_OUT" 2>/dev/null | head -1)
+    fi
+    if [ -n "$SEG_LOG" ] && [ -f "$SEG_LOG" ]; then
+      if grep -q '^RUN_START' "$SEG_LOG" 2>/dev/null && grep -q '^ENTRY' "$SEG_LOG" 2>/dev/null; then START_OK=1; break; fi
+    fi
+    kill -0 "$CHILD_PID" 2>/dev/null || break
+  done
+  if [ "$START_OK" -ne 1 ]; then
+    STOP_REASON="startup-check-failed"
+    log "STARTUP_CHECK_FAIL segLog=${SEG_LOG:-none} (3 分钟内没有 RUN_START+ENTRY)"
+    notify "第 $SEG_INDEX 段 3 分钟没跑起来，已停止"
+    kill "$CHILD_PID" 2>/dev/null
+    wait "$CHILD_PID" 2>/dev/null
+    CHILD_PID=""
+    break
+  fi
+  log "SEG_RUNNING n=$SEG_INDEX log=$SEG_LOG"
+
+  wait "$CHILD_PID"; CODE=$?
+  CHILD_PID=""
+  LAST_SETTLEMENT=$(grep '^SETTLED ' "$SEG_LOG" 2>/dev/null | tail -1)
+  LAST_ENTRY=$(grep '^ENTRY ' "$SEG_LOG" 2>/dev/null | tail -1)
+  CUR_NODE=$(printf '%s\n' "$LAST_ENTRY" | sed -n 's/^ENTRY \(s[0-9]*u[0-9]*l[0-9]*\).*/\1/p')
+  [ -n "$CUR_NODE" ] || CUR_NODE="$LAST_NODE"
+  log "SEG_END n=$SEG_INDEX code=$CODE node=${CUR_NODE:-none}"
+
+  ACTION=$(decide_next "$CODE" "$CUR_NODE" "$LAST_NODE")
+  case "$ACTION" in
+    continue) log "DECIDE continue" ;;
+    restart-same)
+      log "DECIDE restart-same node=${CUR_NODE:-none}"
+      LAST_NODE="$CUR_NODE"
+      if ! wait_profile_free; then
+        STOP_REASON="profile-busy-between-segments"
+        log "DRIVER_STOP profile still busy"
+        break
+      fi
+      sleep 5 ;;
+    stop:*)
+      STOP_REASON="${ACTION#stop:}"
+      log "DECIDE $STOP_REASON"
+      break ;;
+  esac
+done
+
+log "DRIVER_DONE reason=${STOP_REASON:-unknown} segs=$SEG_INDEX"
