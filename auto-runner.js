@@ -1399,8 +1399,9 @@ async function main() {
           progress = await readProgress(held.slot).catch(() => progress);
           const stateAfter = findCourseLevel(progress.course, held.slot)?.state ?? null;
           const sessionsAfter = nodeSessions(progress.course, held.slot);
-          verdict = policy.heldVerdict({
+          verdict = policy.recheckOutcome({
             mode: held.mode,
+            wantState: held.mode === 'normal' ? 'passed' : 'legendary',
             stateBefore: held.stateBefore,
             stateAfter,
             sessionsBefore: held.sessionsBefore,
@@ -1574,6 +1575,44 @@ async function main() {
           await page.goto(ORIGIN + '/learn', { timeout: 45000 }).catch(() => {});
           await page.waitForTimeout(1500);
           continue;
+        }
+        // 统一复判（2026-12-05）：所有节点级失败在计入阻塞 / 退出码 10 之前，先按节点状态复判一次。
+        // 节点确实推进（state 变化 / 已完成会话数增加 / 已到目标状态）就记结算，不再算失败、不再计入阻塞。
+        // 账号安全类（401/403/429/验证码/登录）不复判，直接按硬边界处理。
+        const securityLike = /restriction|验证|reCAPTCHA|\b(401|403|429)\b|登录/.test(error.message);
+        if (!securityLike && attemptBaseline && attemptBaseline.id === lessonSlot.id) {
+          const base = attemptBaseline;
+          const fresh = await readProgress(lessonSlot).catch(() => progress);
+          const stateAfterRecheck = findCourseLevel(fresh.course, lessonSlot)?.state ?? null;
+          const sessionsAfterRecheck = nodeSessions(fresh.course, lessonSlot);
+          const verdictRecheck = policy.recheckOutcome({
+            mode: base.mode,
+            wantState: base.mode === 'normal' ? 'passed' : 'legendary',
+            stateBefore: base.stateBefore,
+            stateAfter: stateAfterRecheck,
+            sessionsBefore: base.sessionsBefore,
+            sessionsAfter: sessionsAfterRecheck,
+          });
+          console.log('NODE_RECHECK id=' + lessonSlot.id + ' verdict=' + verdictRecheck
+            + ' reason=' + error.message.slice(0, 80)
+            + ' stateBefore=' + base.stateBefore + ' stateAfter=' + stateAfterRecheck
+            + ' sessionsBefore=' + JSON.stringify(base.sessionsBefore) + ' sessionsAfter=' + JSON.stringify(sessionsAfterRecheck));
+          if (verdictRecheck === 'node-advanced') {
+            progress = fresh;
+            completed++;
+            retry.ok(lessonSlot.id);
+            readbackFails.delete(lessonSlot.id);
+            heldNodes.delete(lessonSlot.id);
+            skipped.delete(lessonSlot.id);
+            active = null;
+            attemptBaseline = null;
+            console.log('SETTLE_AFTER_READBACK source=node-state id=' + lessonSlot.id
+              + ' state=' + stateAfterRecheck + ' xp=' + progress.xp
+              + ' sessions=' + JSON.stringify(sessionsAfterRecheck));
+            await page.goto(ORIGIN + '/learn', { timeout: 45000 }).catch(() => {});
+            await page.waitForTimeout(1500);
+            continue;
+          }
         }
         // 电台听力课里的判断题形状识别不了（RADIO_JUDGE_SHAPE_UNRESOLVED 等）：
         // 按用户约定「跳过这类题」——放弃这节电台课，回路径上改用「稍后选择」推进到后继节点。

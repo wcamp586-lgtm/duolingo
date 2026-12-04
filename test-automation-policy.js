@@ -194,14 +194,17 @@ test('结算判定：XP 未到账但节点推进算成功，只有都没变才�
   assert.equal(policy.settleOutcome({ mode: 'legendary', wantState: 'legendary', xpBefore: 100, xpAfter: 100, stateBefore: 'passed', stateAfter: 'legendary', sessionsBefore: { finishedSessions: 1 }, sessionsAfter: { finishedSessions: 2 } }), 'node-advanced', '传说状态已到、XP 延迟也认');
 });
 
-test('挂起节点复查：只看节点自身推进，不用全局 XP 差值', () => {
+test('统一节点复判：只看节点自身推进（复用 settleOutcome），不看全局 XP', () => {
   const base = { mode: 'normal', stateBefore: 'active', sessionsBefore: { finishedSessions: 5, totalSessions: 6 } };
-  assert.equal(policy.heldVerdict({ ...base, stateAfter: 'active', sessionsAfter: { finishedSessions: 6, totalSessions: 6 } }), 'advanced', '已完成会话数增加算推进');
-  assert.equal(policy.heldVerdict({ ...base, stateAfter: 'passed', sessionsAfter: { finishedSessions: 6, totalSessions: 6 } }), 'advanced', '节点变 passed 算推进');
-  assert.equal(policy.heldVerdict({ ...base, stateAfter: 'active', sessionsAfter: { finishedSessions: 5, totalSessions: 6 } }), 'unconfirmed', '节点没变就是未确认');
-  assert.equal(policy.heldVerdict({ mode: 'legendary', stateBefore: 'passed', stateAfter: 'passed', sessionsBefore: { finishedSessions: 1 }, sessionsAfter: { finishedSessions: 1 } }), 'unconfirmed', '传说线状态没到 legendary 不算推进');
-  assert.equal(policy.heldVerdict({ mode: 'legendary', stateBefore: 'passed', stateAfter: 'legendary', sessionsBefore: { finishedSessions: 1 }, sessionsAfter: { finishedSessions: 1 } }), 'advanced', '传说状态已到算推进');
-  assert.equal(policy.heldVerdict({ mode: 'normal', stateBefore: null, stateAfter: null, sessionsBefore: null, sessionsAfter: null }), 'unconfirmed', '没有基线也不靠猜');
+  assert.equal(policy.recheckOutcome({ ...base, stateAfter: 'active', sessionsAfter: { finishedSessions: 6, totalSessions: 6 } }), 'node-advanced', '已完成会话数增加算推进');
+  assert.equal(policy.recheckOutcome({ ...base, stateAfter: 'passed', sessionsAfter: { finishedSessions: 6, totalSessions: 6 } }), 'node-advanced', '节点变 passed 算推进');
+  assert.equal(policy.recheckOutcome({ ...base, stateAfter: 'active', sessionsAfter: { finishedSessions: 5, totalSessions: 6 } }), 'unconfirmed', '节点没变就是未确认');
+  assert.equal(policy.recheckOutcome({ mode: 'legendary', wantState: 'legendary', stateBefore: 'passed', stateAfter: 'passed', sessionsBefore: { finishedSessions: 1 }, sessionsAfter: { finishedSessions: 1 } }), 'unconfirmed', '传说线状态没到 legendary 不算推进');
+  assert.equal(policy.recheckOutcome({ mode: 'legendary', wantState: 'legendary', stateBefore: 'passed', stateAfter: 'legendary', sessionsBefore: { finishedSessions: 1 }, sessionsAfter: { finishedSessions: 1 } }), 'node-advanced', '传说状态已到算推进');
+  assert.equal(policy.recheckOutcome({ mode: 'normal', stateBefore: null, stateAfter: null, sessionsBefore: null, sessionsAfter: null }), 'unconfirmed', '没有基线也不靠猜');
+  // 故事收尾 no-change 但节点已推进 → 判结算（item 1 的用例）
+  assert.equal(policy.recheckOutcome({ mode: 'normal', stateBefore: 'active', sessionsBefore: { finishedSessions: 0, totalSessions: 1 }, stateAfter: 'passed', sessionsAfter: { finishedSessions: 1, totalSessions: 1 } }), 'node-advanced', '结束按钮 no-change 但节点已 passed → 判结算');
+  assert.equal(policy.recheckOutcome({ mode: 'normal', stateBefore: 'passed', sessionsBefore: { finishedSessions: 1, totalSessions: 1 }, stateAfter: 'passed', sessionsAfter: { finishedSessions: 1, totalSessions: 1 } }), 'unconfirmed', '节点没推进 → 阻塞');
 });
 
 console.log(`结果: ${passed} 通过, 0 失败`);

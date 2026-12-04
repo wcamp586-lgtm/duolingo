@@ -225,20 +225,18 @@ function settleOutcome({ mode = 'normal', wantState = 'passed', xpBefore = 0, xp
   return 'unconfirmed';
 }
 
-// 挂起节点复查（2026-12-04）：回读连续未确认的节点单元收尾时复查一次。
-// 只有「节点本身推进」才算成功——不能用全局 XP 差值，因为期间别的关卡也会涨 XP。
-function heldVerdict({ mode = 'normal', stateBefore = null, stateAfter = null, sessionsBefore = null, sessionsAfter = null } = {}) {
-  const done = mode === 'normal'
-    ? (stateAfter === 'passed' || stateAfter === 'legendary')
-    : stateAfter === 'legendary';
-  if (done) return 'advanced';
-  if (sessionsBefore && sessionsAfter) {
-    const finBefore = Number(sessionsBefore.finishedSessions ?? sessionsBefore.finished ?? 0);
-    const finAfter = Number(sessionsAfter.finishedSessions ?? sessionsAfter.finished ?? 0);
-    if (finAfter > finBefore) return 'advanced';
-  }
-  if (stateBefore && stateAfter && stateBefore !== stateAfter) return 'advanced';
-  return 'unconfirmed';
+// 节点状态复判（2026-12-05）：所有节点级失败在计入阻塞/退出码 10 之前统一走这里。
+// 复用 settleOutcome，不另写一套：XP 项传相等的值（0/0），只有节点自身推进才算成功——
+// 不能用全局 XP 差值，因为期间别的关卡也会涨 XP。
+function recheckOutcome({ mode = 'normal', wantState = 'passed', stateBefore = null, stateAfter = null, sessionsBefore = null, sessionsAfter = null } = {}) {
+  // 「已到目标状态」只在基线还没到时才算推进（本来就 passed 的节点不能算这次成功了）
+  const atTarget = stateAfter === 'legendary' || (mode === 'normal' && stateAfter === 'passed');
+  const wasAtTarget = stateBefore === 'legendary' || (mode === 'normal' && stateBefore === 'passed');
+  if (atTarget && !wasAtTarget) return 'node-advanced';
+  // 没有基线就不靠会话数差猜；只认上面「已到目标状态」
+  if (!stateBefore || !sessionsBefore || !sessionsAfter) return 'unconfirmed';
+  const v = settleOutcome({ mode, wantState, xpBefore: 0, xpAfter: 0, stateBefore, stateAfter, sessionsBefore, sessionsAfter });
+  return v === 'node-advanced' ? 'node-advanced' : 'unconfirmed';
 }
 
-module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession,chooseBubble,settleOutcome,heldVerdict};
+module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession,chooseBubble,settleOutcome,recheckOutcome};
