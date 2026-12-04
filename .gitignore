@@ -31,3 +31,6 @@ story-dump.json
 
 # DSH 会话交接草稿（dsh-context-guard 生成）
 HANDOVER.md
+
+# 无人值守卡住时的诊断落盘
+diag/

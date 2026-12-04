@@ -1085,6 +1085,23 @@ async function prepareNormal(page, check, slot, level, onTarget, nextLevel) {
   return { button, url: new URL(page.url()) };
 }
 
+// 无人值守卡住时落诊断：截图 + URL + DOM 摘要 + 当前 session 题目概况，供事后判断原因。
+async function writeDiag(page, reason, context = {}) {
+  const dir = path.join(__dirname, 'diag', new Date().toISOString().replace(/[:.]/g, '-'));
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
+  const info = { at: new Date().toISOString(), reason, url: page.url(), ...context };
+  try { await page.screenshot({ path: path.join(dir, 'screen.png'), timeout: 5000 }); } catch (e) {}
+  try {
+    info.body = await page.evaluate(() => (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 2000));
+    info.buttons = await page.evaluate(() => [...document.querySelectorAll('button,[role="button"],a')]
+      .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+      .slice(0, 50).map((e) => ({ test: e.getAttribute('data-test') || '', text: (e.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60) })));
+  } catch (e) {}
+  try { fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify(info, null, 1)); } catch (e) {}
+  console.log('DIAG_WRITTEN ' + dir);
+  return dir;
+}
+
 async function main() {
   const minutes = numberArg('minutes', 0.001);
   const xp = numberArg('xp', 1);
@@ -1152,6 +1169,21 @@ async function main() {
   const page = ctx.pages()[0] || await ctx.newPage();
   // 故事走到必须人工点结束的情况：保留专用窗口和当前页面，不在 finally 里关浏览器
   let keepOpen = false;
+  // cycle 模式无人值守：节点级卡住不再挂窗口等人，落诊断后按退出码 10 退出。
+  const blockAndExit = async (reason) => {
+    if (!cycle) return false;
+    try {
+      await writeDiag(page, reason, {
+        active: active ? {
+          slot: active.slot,
+          sessionType: (active.data && active.data.type) || null,
+          elementCount: ((active.data && active.data.elements) || []).length,
+        } : null,
+      });
+    } catch (e) {}
+    process.exitCode = 10;
+    return true;
+  };
   let uid;
   let active;
   let restriction;
@@ -1440,6 +1472,10 @@ async function main() {
         // 同一节点只降级一次；降级后仍卡就停手保留窗口，不无限重试。
         if (/RADIO_QUIZ_BLOCKED|RADIO_JUDGE_SHAPE_UNRESOLVED/.test(error.message) && slot.type === 'duo_radio' && active && active.radioDirect) {
           if (radioFallback.has(slot.id)) {
+            if (await blockAndExit('radio-blocked-again id=' + slot.id + ' ' + error.message)) {
+              console.log('STOP radio-blocked-again（cycle 模式：已落诊断并退出）');
+              return;
+            }
             keepOpen = true;
             console.log('STOP radio-blocked-again（同一节点已降级仍卡：' + error.message.slice(0, 100) + '；窗口保留）');
             return;
@@ -1454,6 +1490,10 @@ async function main() {
             active = null;
             continue;
           } catch (fallbackError) {
+            if (await blockAndExit('radio-skip-failed id=' + slot.id + ' ' + fallbackError.message)) {
+              console.log('STOP radio-skip-failed（cycle 模式：已落诊断并退出）');
+              return;
+            }
             keepOpen = true;
             console.log('STOP radio-skip-failed（' + fallbackError.message.slice(0, 100) + '；窗口保留）');
             return;
@@ -1461,11 +1501,19 @@ async function main() {
         }
         // 故事题已全部答完、结束按钮不在或不可点：按用户约定收尾，不重试、不轮询
         if (/RADIO_QUIZ_BLOCKED|RADIO_TAP_PARTIAL/.test(error.message)) {
+          if (await blockAndExit('radio-blocked id=' + slot.id + ' ' + error.message)) {
+            console.log('STOP radio-blocked（cycle 模式：已落诊断并退出）');
+            return;
+          }
           keepOpen = true;
           console.log('STOP radio-blocked（' + error.message.slice(0, 120) + '；窗口保留）');
           return;
         }
         if (/STORY_DONE_NEEDS_USER/.test(error.message)) {
+          if (await blockAndExit('story-done id=' + slot.id + ' ' + error.message)) {
+            console.log('STOP story-done（cycle 模式：已落诊断并退出）');
+            return;
+          }
           keepOpen = true;
           console.log('STOP story-done（最后结束课程需用户点击）');
           console.log('STORY_END_REASON ' + error.message.replace(/^STORY_DONE_NEEDS_USER\s*/, ''));
@@ -1484,6 +1532,7 @@ async function main() {
           const detail = error.message.replace(new RegExp('^' + nodeFail[1] + '\\s*'), '');
           console.log(nodeFail[1] + ' id=' + slot.id + ' ' + detail);
           console.log('NODE_ENTRY_STOP 一次收口，未进入课程');
+          process.exitCode = 10;
           return;
         }
         // 按钮点击超时允许重读页面后再试一次。已经点过但没推进时不反复操作。
@@ -1558,7 +1607,10 @@ async function main() {
 if (require.main === module) {
   main().catch(error => {
     console.error('BLOCKED ' + error.message);
-    process.exitCode = 1;
+    // 退出码约定：0 正常；10 节点级阻塞；20 账号安全类（401/403/429/验证码/登录）；30 停滞看门狗。
+    if (/restriction|验证|reCAPTCHA|\b(401|403|429)\b|登录/.test(error.message)) process.exitCode = 20;
+    else if (/当前单元仍有未验收节点/.test(error.message)) process.exitCode = 10;
+    else if (!process.exitCode) process.exitCode = 1;
   });
 }
 
