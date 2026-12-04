@@ -10,6 +10,10 @@ for (const want of ['0 且有时间 → continue', '10 新节点 → restart-sam
   '启动检查：3 分钟内无 ENTRY 判失败', '首次启动需要复制到 runs/', '副本内 RUN_LONG_COPY=1 不再复制自己']) {
   assert.ok(out.includes(want), '缺少用例：' + want);
 }
+// 回归：副本 exec 必须转发第三个参数（曾漏传导致 --notify-test 变成真刷课），且测试分支必须在复制之前。
+const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'run-long.sh'), 'utf8');
+assert.ok(/exec bash "\$RUN_COPY" "\$TOTAL_MIN" "\$FROM_UNIT" "\$\{SELF_TEST:-\}"/.test(src), '副本 exec 必须转发 --notify-test');
+assert.ok(src.indexOf('--notify-test') < src.indexOf('RUN_LONG_COPY=1 exec bash'), '--notify-test 必须在复制副本之前处理');
 const okCount = (out.match(/✓/g) || []).length;
 assert.ok(okCount >= 10, '通过项太少：' + okCount);
 console.log('  ✓ run-long.sh self-test 覆盖续段/重启/停止/启动检查（' + okCount + ' 项）');

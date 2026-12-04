@@ -78,20 +78,7 @@ fi
 cd "$PROJ" || exit 2
 export PATH="$HOME/.local/nodejs/bin:$PATH"
 
-# 运行副本：先把本脚本复制到 runs/ 再执行副本，运行期间修改源文件不影响本次运行。
-if needs_copy "${RUN_LONG_COPY:-0}"; then
-  SRC=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
-  mkdir -p "$PROJ/runs" || exit 2
-  COPY_TS=$(date +%Y%m%d-%H%M%S)
-  RUN_COPY="$PROJ/runs/run-long-$COPY_TS.sh"
-  cp "$SRC" "$RUN_COPY" || exit 2
-  RUN_LONG_COPY=1 exec bash "$RUN_COPY" "$TOTAL_MIN" "$FROM_UNIT"
-fi
-
 TS=$(date +%Y%m%d-%H%M%S)
-MASTER="$PROJ/auto-long-$TS.log"
-exec >>"$MASTER" 2>&1
-
 DEADLINE=$(( $(date +%s) + TOTAL_MIN * 60 ))
 STOP_REASON=""
 LAST_NODE=""
@@ -129,10 +116,10 @@ write_marker() {
   } > "$MARKER_FILE" 2>/dev/null
 }
 
-# 通知实测：走和真实停止完全相同的路径（STOPPED 标记 + 系统通知 + 提示音），不启动刷课。
+# 通知实测：不复制副本、不启动刷课，直接走和真实停止完全相同的路径（STOPPED 标记 + 系统通知 + 提示音）。
 if [ "$SELF_TEST" = "--notify-test" ]; then
-  TS=$(date +%Y%m%d-%H%M%S)
   MASTER="$PROJ/auto-long-notify-test-$TS.log"
+  exec >>"$MASTER" 2>&1
   LAST_SETTLEMENT="(notify-test 无结算)"
   STOP_REASON="notify-test"
   write_marker 0
@@ -140,6 +127,19 @@ if [ "$SELF_TEST" = "--notify-test" ]; then
   notify "这是长跑停止通知的实测消息（测试，不会刷课）"
   exit 0
 fi
+
+# 运行副本：先把本脚本复制到 runs/ 再执行副本，运行期间修改源文件不影响本次运行。
+if needs_copy "${RUN_LONG_COPY:-0}"; then
+  SRC=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+  mkdir -p "$PROJ/runs" || exit 2
+  COPY_TS=$(date +%Y%m%d-%H%M%S)
+  RUN_COPY="$PROJ/runs/run-long-$COPY_TS.sh"
+  cp "$SRC" "$RUN_COPY" || exit 2
+  RUN_LONG_COPY=1 exec bash "$RUN_COPY" "$TOTAL_MIN" "$FROM_UNIT" "${SELF_TEST:-}"
+fi
+
+MASTER="$PROJ/auto-long-$TS.log"
+exec >>"$MASTER" 2>&1
 
 on_exit() {
   local rc=$?
