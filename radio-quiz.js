@@ -310,11 +310,21 @@ async function run(page, session, check = async () => {}, { introWaitMs = 90000 
     let picked;
     if (judgePick.el) {
       const shapeJudge = state.cards.length === 2 && kinds.filter((k) => k === 'check').length === 1 && kinds.filter((k) => k === 'cross').length === 1;
-      if (!shapeJudge) {
-        dumpDiag('RADIO_JUDGE_SHAPE_UNRESOLVED kinds=' + JSON.stringify(kinds), state);
-        return { status: 'blocked', error: 'RADIO_JUDGE_SHAPE_UNRESOLVED kinds=' + JSON.stringify(kinds) + ' shapes=' + JSON.stringify(state.cards.map((c) => c.shape)), state };
+      if (shapeJudge) {
+        picked = await answerJudge(page, session, state, check);
+      } else {
+        // 兼容：session 里带 isTrue 元素，但页面实际是纯文本选卡题（卡片没有勾/叉图标）。
+        // 先用 choices + correctIndex/correctIndices 精确匹配答案，不按顺序猜；匹配不到才 blocked，
+        // 由 auto-runner 按「跳过这类题」降级为「稍后选择」。
+        const probe = pickChoiceElement(session, state.cards.map((c) => c.text));
+        if (probe.el) {
+          console.log('RADIO_JUDGE_AS_CHOICE cards=' + state.cards.length + ' kinds=' + JSON.stringify(kinds));
+          picked = await answerChoice(page, session, state, check);
+        } else {
+          dumpDiag('RADIO_JUDGE_SHAPE_UNRESOLVED kinds=' + JSON.stringify(kinds), state);
+          return { status: 'blocked', error: 'RADIO_JUDGE_SHAPE_UNRESOLVED kinds=' + JSON.stringify(kinds) + ' shapes=' + JSON.stringify(state.cards.map((c) => c.shape)), state };
+        }
       }
-      picked = await answerJudge(page, session, state, check);
     } else {
       picked = await answerChoice(page, session, state, check);
     }
