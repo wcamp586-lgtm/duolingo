@@ -172,5 +172,27 @@ test('首帧无 session：题目页 30 秒后 reload 一次，reload 后仍无�
   assert.equal(policy.shouldReloadForSession({ startedAt: 0, now: 31000, isQuestion: true, hasData: true }), false, 'session 已到不 reload');
 });
 
+
+test('弹层归属：只认点击后新出现、250px 内、位于节点下方的气泡', () => {
+  const node = { x: 100, y: 100, width: 80, height: 80 }; // 中心 140,140
+  const near = { x: 110, y: 200, w: 40, h: 30 };          // 下方约 80px
+  const far = { x: 500, y: 500, w: 40, h: 30 };           // 约 510px
+  const above = { x: 110, y: 40, w: 40, h: 30 };          // 在节点上方
+  assert.equal(policy.chooseBubble([near], node).index, 0, '下方近气泡被选中');
+  assert.equal(policy.chooseBubble([far], node), null, '超过 250px 不选');
+  assert.equal(policy.chooseBubble([above], node), null, '上方的气泡不选');
+  assert.equal(policy.chooseBubble([near], node, { before: [near] }), null, '点击前已存在的残留气泡不选');
+  assert.equal(policy.chooseBubble([], node), null, '没有气泡返回 null');
+});
+
+test('结算判定：XP 未到账但节点推进算成功，只有都没变才算未确认', () => {
+  const base = { mode: 'normal', wantState: 'passed', xpBefore: 100, stateBefore: 'active', sessionsBefore: { finishedSessions: 5, totalSessions: 6 } };
+  assert.equal(policy.settleOutcome({ ...base, xpAfter: 115, stateAfter: 'active', sessionsAfter: { finishedSessions: 6, totalSessions: 6 } }), 'settled', 'XP 到账即成功');
+  assert.equal(policy.settleOutcome({ ...base, xpAfter: 100, stateAfter: 'passed', sessionsAfter: { finishedSessions: 6, totalSessions: 6 } }), 'node-advanced', '状态推进且 XP 未到账也算成功');
+  assert.equal(policy.settleOutcome({ ...base, xpAfter: 100, stateAfter: 'active', sessionsAfter: { finishedSessions: 5, totalSessions: 6 } }), 'unconfirmed', '状态和会话数都没变才算未确认');
+  assert.equal(policy.settleOutcome({ mode: 'legendary', wantState: 'legendary', xpBefore: 100, xpAfter: 140, stateBefore: 'passed', stateAfter: 'passed', sessionsBefore: { finishedSessions: 1 }, sessionsAfter: { finishedSessions: 1 } }), 'unconfirmed', '传说线 XP 涨但状态没到 legendary 不算成功');
+  assert.equal(policy.settleOutcome({ mode: 'legendary', wantState: 'legendary', xpBefore: 100, xpAfter: 100, stateBefore: 'passed', stateAfter: 'legendary', sessionsBefore: { finishedSessions: 1 }, sessionsAfter: { finishedSessions: 2 } }), 'node-advanced', '传说状态已到、XP 延迟也认');
+});
+
 console.log(`结果: ${passed} 通过, 0 失败`);
 

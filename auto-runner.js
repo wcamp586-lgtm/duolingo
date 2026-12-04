@@ -805,6 +805,16 @@ async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel, { fo
   const radioBox = typeof radio.boundingBox === 'function' ? await radio.boundingBox().catch(() => null) : null;
   const laterAll = unit.locator('button:has-text("稍后选择"), [role="button"]:has-text("稍后选择")').filter({ visible: true });
   let later = null;
+  // 先关掉所有已打开的气泡，记录残留位置；之后只认点击目标节点后新出现的弹层。
+  await page.keyboard.press('Escape').catch(() => {});
+  await page.waitForTimeout(400);
+  await page.keyboard.press('Escape').catch(() => {});
+  await page.waitForTimeout(400);
+  const bubbleBoxes = async () => (typeof laterAll.evaluateAll === 'function')
+    ? await laterAll.evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })).catch(() => [])
+    : [];
+  const staleBubbles = await bubbleBoxes();
+  if (staleBubbles.length) console.log('RADIO_STALE_BUBBLES n=' + staleBubbles.length + '（Escape 后仍残留，只认新气泡）');
   const selfAll = unit.locator('a[data-test*="skill-path-state"]').filter({ visible: true });
   let picks = [];
   let laterCount = 0;
@@ -818,7 +828,7 @@ async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel, { fo
           const r = e.getBoundingClientRect();
           return { x: r.x, y: r.y, w: r.width, h: r.height };
         })).catch(() => []);
-        const owned = policy.chooseBubble(boxes, radioBox, 700);
+        const owned = policy.chooseBubble(boxes, radioBox, { maxDist: 250, below: true, before: staleBubbles });
         if (owned) later = laterAll.nth(owned.index);
       } else if (await laterAll.count().catch(() => 0)) {
         later = laterAll.first();
@@ -1137,6 +1147,8 @@ async function main() {
   const skipped = new Set();
   // 电台课遇到判不出形状的判定题：已降级成「稍后选择」的节点，避免再次直入同一节电台课
   const radioFallback = new Set();
+  // 回读未确认单独计数：不占用 retry 的「同节点 2 次」额度
+  const readbackFails = new Map();
   // 节点维度与批次维度的失败计数分开：同节点 2 次失败换节点，5 个不同节点连续失败才停
   const retry = policy.createRetryTracker();
   const entryEvidence = new Map();
@@ -1455,21 +1467,32 @@ async function main() {
 
       const before = progress.xp;
       const wantState = mode === 'normal' ? 'passed' : 'legendary';
+      const sessionsBefore = nodeSessions(progress.course, lessonSlot);
+      const stateBefore = findCourseLevel(progress.course, lessonSlot)?.state;
       for (let attempt = 0; attempt < 3; attempt++) {
         progress = await readProgress(lessonSlot);
         const levelState = findCourseLevel(progress.course, lessonSlot)?.state;
         if (progress.xp > before && (mode === 'normal' || levelState === wantState)) break;
         if (attempt < 2) await page.waitForTimeout(1200);
       }
-      const state = findCourseLevel(progress.course, lessonSlot)?.state;
+      // 回读延迟兜底：XP 未到账时等一拍再读，节点确实推进（state 变化/已完成会话数增加）也算结算。
+      let state = findCourseLevel(progress.course, lessonSlot)?.state;
+      let sessionsAfter = nodeSessions(progress.course, lessonSlot);
+      let verdict = policy.settleOutcome({ mode, wantState, xpBefore: before, xpAfter: progress.xp, stateBefore, stateAfter: state, sessionsBefore, sessionsAfter });
+      if (verdict === 'unconfirmed') {
+        await page.waitForTimeout(3000);
+        progress = await readProgress(lessonSlot).catch(() => progress);
+        state = findCourseLevel(progress.course, lessonSlot)?.state;
+        sessionsAfter = nodeSessions(progress.course, lessonSlot);
+        verdict = policy.settleOutcome({ mode, wantState, xpBefore: before, xpAfter: progress.xp, stateBefore, stateAfter: state, sessionsBefore, sessionsAfter });
+      }
+      if (verdict === 'node-advanced') {
+        console.log('SETTLE_AFTER_READBACK id=' + lessonSlot.id + ' state=' + state + ' xp=' + progress.xp + ' xpDelta=' + (progress.xp - before) + ' sessions=' + JSON.stringify(sessionsAfter));
+      }
       // 普通课一个 skill 节点要多次会话才 passed（totalSessions 常见 4），单节成功以 XP 到账为准；
       // 宝箱打开不给 XP，只有 state 从 active 变 passed，所以 state 变化也算结算
-      if (mode === 'normal') {
-        if (progress.xp <= before && state === 'active') {
-          throw new Error('未确认目标结算 id=' + lessonSlot.id + ' state=' + state + ' XP变化=' + (progress.xp - before));
-        }
-      } else if (progress.xp <= before || state !== wantState) {
-        throw new Error('未确认目标结算 id=' + lessonSlot.id + ' state=' + state + ' XP变化=' + (progress.xp - before));
+      if (verdict === 'unconfirmed') {
+        throw new Error('READBACK_UNCONFIRMED id=' + lessonSlot.id + ' state=' + state + ' xpBefore=' + before + ' xpAfter=' + progress.xp + ' sessionsBefore=' + JSON.stringify(sessionsBefore) + ' sessionsAfter=' + JSON.stringify(sessionsAfter));
       }
       completed++;
       retry.ok(lessonSlot.id);
@@ -1481,6 +1504,21 @@ async function main() {
           logChains(progress.course);
           console.log('STOP ' + JSON.stringify(budget()));
           return;
+        }
+        // 回读未确认（含回读超时）：单独计数，连续 2 次才跳过该节点，不占用 retry 的同节点额度。
+        if (/READBACK_UNCONFIRMED|signal timed out|TimeoutError/.test(error.message)) {
+          const n = (readbackFails.get(lessonSlot.id) || 0) + 1;
+          readbackFails.set(lessonSlot.id, n);
+          console.log('READBACK_FAIL id=' + lessonSlot.id + ' n=' + n + ' ' + error.message.slice(0, 120));
+          active = null;
+          progress = await readProgress().catch(() => progress);
+          if (n >= 2) {
+            skipped.add(lessonSlot.id);
+            console.log('SKIP_NODE_READBACK id=' + lessonSlot.id + ' 回读连续未确认 ' + n + ' 次，本次跳过');
+          }
+          await page.goto(ORIGIN + '/learn', { timeout: 45000 }).catch(() => {});
+          await page.waitForTimeout(1500);
+          continue;
         }
         // 电台听力课里的判断题形状识别不了（RADIO_JUDGE_SHAPE_UNRESOLVED 等）：
         // 按用户约定「跳过这类题」——放弃这节电台课，回路径上改用「稍后选择」推进到后继节点。

@@ -30,6 +30,7 @@ function makePage({
   practiceIntro = false,
   twoBubbles = false,
   bubbleFar = false,
+  staleBubble = false,
 } = {}) {
   let laterVisible = hasLater;
   let stage = 'learn';
@@ -49,7 +50,7 @@ function makePage({
     return loc;
   };
 
-  const radio = makeLocator();
+  const radio = makeLocator({ click: async () => { bubbleOpen = true; } });
   radio.boundingBox = async () => ({ x: 100, y: 100, width: 80, height: 80 });
   const node = makeLocator({
     count: () => nodeCount,
@@ -58,24 +59,28 @@ function makePage({
       nodeClicked++;
     },
   });
-  // 气泡：默认一个靠近目标节点；twoBubbles 时两个（近+远）；bubbleFar 只有一个远气泡。
-  const nearBox = { x: 100, y: 100, w: 40, h: 30 };
+  // 气泡：点击目标节点后才会出现；staleBubble 模拟点击前就残留的旧气泡（150px 内、位于节点下方）。
+  const nearBox = { x: 110, y: 200, w: 40, h: 30 };
   const farBox = { x: 900, y: 900, w: 40, h: 30 };
-  const laterBoxes = twoBubbles ? [nearBox, farBox] : (bubbleFar ? [farBox] : [nearBox]);
-  const laterChildren = laterBoxes.map((_, i) => ({
+  const staleBox = { x: 220, y: 220, w: 40, h: 30 };
+  let bubbleOpen = false;
+  const staleBoxes = staleBubble ? [staleBox] : [];
+  const realBoxes = hasLater ? (twoBubbles ? [nearBox, farBox] : (bubbleFar ? [farBox] : [nearBox])) : [];
+  const allBoxes = () => [...staleBoxes, ...(bubbleOpen ? realBoxes : [])];
+  const laterChildren = Array.from({ length: staleBoxes.length + realBoxes.length }, (_, i) => ({
     click: async () => {
       if (laterClickThrows) throw new Error('later click timeout');
       laterClicks.push(i);
-      if (pageChanges) laterVisible = false;
+      if (pageChanges) bubbleOpen = false;
     },
   }));
   const later = {
-    first() { return laterChildren[0]; },
-    nth(i) { return laterChildren[i]; },
+    first() { return laterChildren[0] || { click: async () => {} }; },
+    nth(i) { return laterChildren[i] || { click: async () => {} }; },
     filter() { return later; },
     waitFor: async () => {},
-    count: async () => (laterVisible ? laterChildren.length : 0),
-    evaluateAll: async () => (laterVisible ? laterBoxes : []),
+    count: async () => allBoxes().length,
+    evaluateAll: async () => allBoxes(),
   };
   const start = makeLocator({
     count: () => startCount,
@@ -338,6 +343,13 @@ async function main() {
 
   await t('唯一气泡离目标节点太远 → 不点，回退做电台', async () => {
     const r = await runCase({ bubbleFar: true, selfCount: 1, selfText: '听力练习 +30 经验' });
+    assert.equal(r.error, null);
+    assert.equal(r.result.radioDirect, true);
+    assert.deepEqual(r.counters.laterClicks(), []);
+  });
+
+  await t('目标气泡无「稍后选择」、150px 内只有残留气泡 → 不点，回退做电台', async () => {
+    const r = await runCase({ hasLater: false, staleBubble: true, selfCount: 1, selfText: '听力练习 +30 经验' });
     assert.equal(r.error, null);
     assert.equal(r.result.radioDirect, true);
     assert.deepEqual(r.counters.laterClicks(), []);

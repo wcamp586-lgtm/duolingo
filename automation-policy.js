@@ -188,20 +188,41 @@ function shouldReloadForSession({ hasData = false, startedAt = null, now = Date.
 // 弹层归属校验（2026-12-04）：点开节点气泡后页面上可能同时存在多个气泡，
 // 只操作离目标节点最近的那一个；都超出 maxDist 就当没有可靠入口（返回 null），
 // 由调用方回退，避免在错误弹层上点「稍后选择」。
-function chooseBubble(cands, nodeBox, maxDist = 600) {
+// 弹层归属（2026-12-04 收紧）：只认「点击目标节点之后新出现」的气泡，
+// 距离 250px 以内且位于节点下方；before 里已有的残留气泡一律排除。
+function sameBox(a, b) {
+  return a && b && Math.abs(a.x - b.x) <= 4 && Math.abs(a.y - b.y) <= 4 &&
+    Math.abs((a.w || 0) - (b.w || 0)) <= 6 && Math.abs((a.h || 0) - (b.h || 0)) <= 6;
+}
+function chooseBubble(cands, nodeBox, { maxDist = 250, below = true, before = [] } = {}) {
   if (!Array.isArray(cands) || !cands.length) return null;
-  if (!nodeBox || !Number.isFinite(nodeBox.x) || !Number.isFinite(nodeBox.y)) return { index: 0, distance: null };
+  if (!nodeBox || !Number.isFinite(nodeBox.x) || !Number.isFinite(nodeBox.y)) return null;
   const nx = nodeBox.x + (Number(nodeBox.width) || 0) / 2;
   const ny = nodeBox.y + (Number(nodeBox.height) || 0) / 2;
   let best = null;
   cands.forEach((c, i) => {
     if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) return;
+    if (Array.isArray(before) && before.some((b) => sameBox(b, c))) return;
     const cx = c.x + (Number(c.w) || 0) / 2;
     const cy = c.y + (Number(c.h) || 0) / 2;
+    if (below && cy < ny - 10) return;
     const d = Math.hypot(cx - nx, cy - ny);
     if (d <= maxDist && (!best || d < best.distance)) best = { index: i, distance: Math.round(d) };
   });
   return best;
 }
 
-module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession,chooseBubble};
+// 结算判定（2026-12-04）：XP 未确认时先看节点是否推进（state 变化或已完成会话数增加），
+// 推进了就算成功（回读延迟），没推进才算未确认结算。
+function settleOutcome({ mode = 'normal', wantState = 'passed', xpBefore = 0, xpAfter = 0, stateBefore = '', stateAfter = '', sessionsBefore = {}, sessionsAfter = {} } = {}) {
+  const xpOk = Number(xpAfter) > Number(xpBefore);
+  const stateOk = mode === 'normal' ? true : stateAfter === wantState;
+  if (xpOk && stateOk) return 'settled';
+  const finBefore = Number((sessionsBefore || {}).finishedSessions || 0);
+  const finAfter = Number((sessionsAfter || {}).finishedSessions || 0);
+  const advanced = (stateAfter && stateAfter !== stateBefore) || finAfter > finBefore;
+  if (advanced && (mode === 'normal' || stateAfter === wantState)) return 'node-advanced';
+  return 'unconfirmed';
+}
+
+module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession,chooseBubble,settleOutcome};
