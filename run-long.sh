@@ -38,6 +38,9 @@ startup_ready() {
   return 0
 }
 
+# 运行副本保护：只有非副本进程（RUN_LONG_COPY != 1）才复制自己，副本内不再复制。
+needs_copy() { [ "${1:-0}" != "1" ]; }
+
 if [ "$SELF_TEST" = "--self-test" ]; then
   fail=0
   check() { # name expected actual
@@ -59,6 +62,8 @@ if [ "$SELF_TEST" = "--self-test" ]; then
   check "启动检查：RUN_START+ENTRY 算就绪" ok "$(startup_ready "$tmpd/ready.log" && echo ok || echo fail)"
   check "启动检查：空文件不算就绪" fail "$(startup_ready "$tmpd/empty.log" && echo ok || echo fail)"
   check "启动检查：3 分钟内无 ENTRY 判失败（由循环停止）" fail "$(startup_ready "$tmpd/only-start.log" && echo ok || echo fail)"
+  check "首次启动需要复制到 runs/" ok "$(needs_copy 0 && echo ok || echo fail)"
+  check "副本内 RUN_LONG_COPY=1 不再复制自己" fail "$(needs_copy 1 && echo ok || echo fail)"
   rm -rf "$tmpd"
   exit $fail
 fi
@@ -74,7 +79,7 @@ cd "$PROJ" || exit 2
 export PATH="$HOME/.local/nodejs/bin:$PATH"
 
 # 运行副本：先把本脚本复制到 runs/ 再执行副本，运行期间修改源文件不影响本次运行。
-if [ "${RUN_LONG_COPY:-0}" != "1" ]; then
+if needs_copy "${RUN_LONG_COPY:-0}"; then
   SRC=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
   mkdir -p "$PROJ/runs" || exit 2
   COPY_TS=$(date +%Y%m%d-%H%M%S)
@@ -109,10 +114,11 @@ notify() {
   log "NOTIFY osascript_rc=$osa msg=$msg"
 }
 
-on_exit() {
-  local rc=$?
+# 停止标记文件：正式停止和通知实测共用同一段代码
+write_marker() {
+  local rc="$1"
   [ -n "$LAST_SETTLEMENT" ] || LAST_SETTLEMENT="(无)"
-  local marker="$PROJ/STOPPED-$TS.txt"
+  MARKER_FILE="$PROJ/STOPPED-$TS.txt"
   {
     echo "reason=${STOP_REASON:-unknown}"
     echo "rc=$rc"
@@ -120,7 +126,25 @@ on_exit() {
     echo "segs=$SEG_INDEX"
     echo "lastSettlement=$LAST_SETTLEMENT"
     echo "master=$MASTER"
-  } > "$marker" 2>/dev/null
+  } > "$MARKER_FILE" 2>/dev/null
+}
+
+# 通知实测：走和真实停止完全相同的路径（STOPPED 标记 + 系统通知 + 提示音），不启动刷课。
+if [ "$SELF_TEST" = "--notify-test" ]; then
+  TS=$(date +%Y%m%d-%H%M%S)
+  MASTER="$PROJ/auto-long-notify-test-$TS.log"
+  LAST_SETTLEMENT="(notify-test 无结算)"
+  STOP_REASON="notify-test"
+  write_marker 0
+  log "NOTIFY_TEST marker=$MARKER_FILE"
+  notify "这是长跑停止通知的实测消息（测试，不会刷课）"
+  exit 0
+fi
+
+on_exit() {
+  local rc=$?
+  write_marker "$rc"
+  local marker="$MARKER_FILE"
   log "DRIVER_EXIT rc=$rc reason=${STOP_REASON:-unknown} lastSettlement=$LAST_SETTLEMENT master=$MASTER marker=$marker"
   notify "长跑结束：${STOP_REASON:-unknown}（rc=$rc）日志 $(basename "$MASTER")"
   [ -n "$CHILD_PID" ] && kill -0 "$CHILD_PID" 2>/dev/null && kill "$CHILD_PID" 2>/dev/null

@@ -37,3 +37,6 @@ diag/
 
 # 长跑运行副本
 runs/
+
+# 停止标记文件
+STOPPED-*.txt
