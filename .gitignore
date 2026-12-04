@@ -34,3 +34,6 @@ HANDOVER.md
 
 # 无人值守卡住时的诊断落盘
 diag/
+
+# 长跑运行副本
+runs/

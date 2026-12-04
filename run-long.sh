@@ -72,6 +72,17 @@ fi
 
 cd "$PROJ" || exit 2
 export PATH="$HOME/.local/nodejs/bin:$PATH"
+
+# 运行副本：先把本脚本复制到 runs/ 再执行副本，运行期间修改源文件不影响本次运行。
+if [ "${RUN_LONG_COPY:-0}" != "1" ]; then
+  SRC=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+  mkdir -p "$PROJ/runs" || exit 2
+  COPY_TS=$(date +%Y%m%d-%H%M%S)
+  RUN_COPY="$PROJ/runs/run-long-$COPY_TS.sh"
+  cp "$SRC" "$RUN_COPY" || exit 2
+  RUN_LONG_COPY=1 exec bash "$RUN_COPY" "$TOTAL_MIN" "$FROM_UNIT"
+fi
+
 TS=$(date +%Y%m%d-%H%M%S)
 MASTER="$PROJ/auto-long-$TS.log"
 exec >>"$MASTER" 2>&1
