@@ -28,11 +28,14 @@ function makePage({
   selfText = '',
   unitText = '',
   practiceIntro = false,
+  twoBubbles = false,
+  bubbleFar = false,
 } = {}) {
   let laterVisible = hasLater;
   let stage = 'learn';
   let startClicked = false;
   let nodeClicked = 0;
+  const laterClicks = [];
 
   const makeLocator = ({ count = 1, click } = {}) => {
     const loc = {
@@ -47,6 +50,7 @@ function makePage({
   };
 
   const radio = makeLocator();
+  radio.boundingBox = async () => ({ x: 100, y: 100, width: 80, height: 80 });
   const node = makeLocator({
     count: () => nodeCount,
     click: async () => {
@@ -54,13 +58,25 @@ function makePage({
       nodeClicked++;
     },
   });
-  const later = makeLocator({
-    count: () => (laterVisible ? 1 : 0),
+  // 气泡：默认一个靠近目标节点；twoBubbles 时两个（近+远）；bubbleFar 只有一个远气泡。
+  const nearBox = { x: 100, y: 100, w: 40, h: 30 };
+  const farBox = { x: 900, y: 900, w: 40, h: 30 };
+  const laterBoxes = twoBubbles ? [nearBox, farBox] : (bubbleFar ? [farBox] : [nearBox]);
+  const laterChildren = laterBoxes.map((_, i) => ({
     click: async () => {
       if (laterClickThrows) throw new Error('later click timeout');
+      laterClicks.push(i);
       if (pageChanges) laterVisible = false;
     },
-  });
+  }));
+  const later = {
+    first() { return laterChildren[0]; },
+    nth(i) { return laterChildren[i]; },
+    filter() { return later; },
+    waitFor: async () => {},
+    count: async () => (laterVisible ? laterChildren.length : 0),
+    evaluateAll: async () => (laterVisible ? laterBoxes : []),
+  };
   const start = makeLocator({
     count: () => startCount,
     click: async () => {
@@ -91,6 +107,7 @@ function makePage({
     scrollIntoViewIfNeeded: async () => {},
     evaluate: async () => unitText,
     locator(selector) {
+      if (selector.includes('稍后选择')) return later;
       if (selector.includes('duo_radio')) return radio;
       if (selector.includes('skill-path-state')) return self;
       return node;
@@ -150,7 +167,7 @@ function makePage({
       text: lesson ? (lessonKind === 'question' ? '题目' : '加载中') : '学习路径',
     };
   };
-  return { page, counters: { startClicked: () => startClicked, nodeClicked: () => nodeClicked } };
+  return { page, counters: { startClicked: () => startClicked, nodeClicked: () => nodeClicked, laterClicks: () => laterClicks.slice() } };
 }
 
 async function runCase(options) {
@@ -311,6 +328,19 @@ async function main() {
     assert.ok(r.error);
     assert.match(r.error.message, /RADIO_SKIP_NO_CHANGE/);
     assert.equal(r.counters.startClicked(), false);
+  });
+
+  await t('页面同时存在两个气泡时，只点目标节点附近的那一个', async () => {
+    const r = await runCase({ twoBubbles: true });
+    assert.equal(r.error, null);
+    assert.deepEqual(r.counters.laterClicks(), [0]);
+  });
+
+  await t('唯一气泡离目标节点太远 → 不点，回退做电台', async () => {
+    const r = await runCase({ bubbleFar: true, selfCount: 1, selfText: '听力练习 +30 经验' });
+    assert.equal(r.error, null);
+    assert.equal(r.result.radioDirect, true);
+    assert.deepEqual(r.counters.laterClicks(), []);
   });
 
   console.log(`结果: ${pass} 通过, ${fail} 失败`);

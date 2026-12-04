@@ -800,7 +800,11 @@ async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel, { fo
   await radio.scrollIntoViewIfNeeded().catch(() => {});
   await page.waitForTimeout(600);
   // 气泡/入口是客户端渲染，偶尔点击没展开：最多点两次，每次轮询 8 秒等真实入口
-  const later = page.locator('button:has-text("稍后选择"), [role="button"]:has-text("稍后选择")').filter({ visible: true }).first();
+  // 弹层归属校验：页面上可能同时有别的气泡，只认离目标电台节点最近的那个「稍后选择」；
+  // 都超出范围就当没有跳过入口（回退做电台），绝不点别人的弹层。
+  const radioBox = typeof radio.boundingBox === 'function' ? await radio.boundingBox().catch(() => null) : null;
+  const laterAll = unit.locator('button:has-text("稍后选择"), [role="button"]:has-text("稍后选择")').filter({ visible: true });
+  let later = null;
   const selfAll = unit.locator('a[data-test*="skill-path-state"]').filter({ visible: true });
   let picks = [];
   let laterCount = 0;
@@ -808,7 +812,18 @@ async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel, { fo
     await radio.click({ timeout: 6000 }).catch(() => {});
     for (let w = 0; w < 8; w++) {
       await page.waitForTimeout(1000);
-      laterCount = await later.count().catch(() => 0);
+      later = null;
+      if (typeof laterAll.evaluateAll === 'function') {
+        const boxes = await laterAll.evaluateAll((els) => els.map((e) => {
+          const r = e.getBoundingClientRect();
+          return { x: r.x, y: r.y, w: r.width, h: r.height };
+        })).catch(() => []);
+        const owned = policy.chooseBubble(boxes, radioBox, 700);
+        if (owned) later = laterAll.nth(owned.index);
+      } else if (await laterAll.count().catch(() => 0)) {
+        later = laterAll.first();
+      }
+      laterCount = later ? 1 : 0;
       if (laterCount && nextLevel?.type !== 'chest') break;
       const selfCount = await selfAll.count().catch(() => 0);
       picks = [];
@@ -847,7 +862,7 @@ async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel, { fo
   // 弹窗收起只是必要条件，不是推进证据。完全没变化才判 RADIO_SKIP_NO_CHANGE。
   const afterUrl = page.url();
   const afterText = await page.evaluate(() => (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 300)).catch(() => '');
-  const laterGone = (await later.count().catch(() => 1)) === 0;
+  const laterGone = (await laterAll.count().catch(() => 1)) === 0;
   if (!laterGone && afterUrl === beforeUrl && afterText === beforeText) {
     const direct = forceDefer ? null : await enterRadioDirect(page, slot, check);
     if (direct) return direct;

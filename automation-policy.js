@@ -185,4 +185,23 @@ function shouldReloadForSession({ hasData = false, startedAt = null, now = Date.
   return now - startedAt > thresholdMs;
 }
 
-module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession};
+// 弹层归属校验（2026-12-04）：点开节点气泡后页面上可能同时存在多个气泡，
+// 只操作离目标节点最近的那一个；都超出 maxDist 就当没有可靠入口（返回 null），
+// 由调用方回退，避免在错误弹层上点「稍后选择」。
+function chooseBubble(cands, nodeBox, maxDist = 600) {
+  if (!Array.isArray(cands) || !cands.length) return null;
+  if (!nodeBox || !Number.isFinite(nodeBox.x) || !Number.isFinite(nodeBox.y)) return { index: 0, distance: null };
+  const nx = nodeBox.x + (Number(nodeBox.width) || 0) / 2;
+  const ny = nodeBox.y + (Number(nodeBox.height) || 0) / 2;
+  let best = null;
+  cands.forEach((c, i) => {
+    if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) return;
+    const cx = c.x + (Number(c.w) || 0) / 2;
+    const cy = c.y + (Number(c.h) || 0) / 2;
+    const d = Math.hypot(cx - nx, cy - ny);
+    if (d <= maxDist && (!best || d < best.distance)) best = { index: i, distance: Math.round(d) };
+  });
+  return best;
+}
+
+module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession,chooseBubble};
