@@ -38,6 +38,21 @@ startup_ready() {
   return 0
 }
 
+# 停止原因 → 驱动退出码（对照表见 RUNBOOK.md）
+# 0 跑满；10 同一阻塞两次；20 账号安全；31 启动检查失败；32 profile 被占；33 段异常退出；1 预检失败
+rc_for_stop() {
+  case "$1" in
+    time-up|done) echo 0 ;;
+    same-node-blocked-twice) echo 10 ;;
+    security) echo 20 ;;
+    startup-check-failed) echo 31 ;;
+    profile-busy-before-start|profile-busy-between-segments) echo 32 ;;
+    unexpected-exit-*) echo 33 ;;
+    no-system-chrome) echo 1 ;;
+    *) echo 1 ;;
+  esac
+}
+
 # 阻塞键解析：取段日志最后一条 BLOCK_KEY，拼成 <节点id>@<状态>；没有就返回空。
 block_key_from_log() {
   local f="$1"
@@ -74,6 +89,12 @@ if [ "$SELF_TEST" = "--self-test" ]; then
   check "启动检查：RUN_START+ENTRY 算就绪" ok "$(startup_ready "$tmpd/ready.log" && echo ok || echo fail)"
   check "启动检查：空文件不算就绪" fail "$(startup_ready "$tmpd/empty.log" && echo ok || echo fail)"
   check "启动检查：3 分钟内无 ENTRY 判失败（由循环停止）" fail "$(startup_ready "$tmpd/only-start.log" && echo ok || echo fail)"
+  check "退出码：跑满 time-up → 0" 0 "$(rc_for_stop time-up)"
+  check "退出码：同一阻塞两次 → 10" 10 "$(rc_for_stop same-node-blocked-twice)"
+  check "退出码：账号安全 → 20" 20 "$(rc_for_stop security)"
+  check "退出码：启动检查失败 → 31" 31 "$(rc_for_stop startup-check-failed)"
+  check "退出码：profile 被占 → 32" 32 "$(rc_for_stop profile-busy-between-segments)"
+  check "退出码：段异常退出 → 33" 33 "$(rc_for_stop unexpected-exit-7)"
   check "首次启动需要复制到 runs/" ok "$(needs_copy 0 && echo ok || echo fail)"
   check "副本内 RUN_LONG_COPY=1 不再复制自己" fail "$(needs_copy 1 && echo ok || echo fail)"
   rm -rf "$tmpd"
@@ -93,6 +114,7 @@ export PATH="$HOME/.local/nodejs/bin:$PATH"
 TS=$(date +%Y%m%d-%H%M%S)
 DEADLINE=$(( $(date +%s) + TOTAL_MIN * 60 ))
 STOP_REASON=""
+EXIT_CODE=0
 LAST_NODE=""
 SEG_INDEX=0
 LAST_SETTLEMENT=""
@@ -169,7 +191,7 @@ if [ ! -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
   STOP_REASON="no-system-chrome"; log "PREFLIGHT_FAIL no chrome"; exit 1
 fi
 if pgrep -f 'duolingo/profile' >/dev/null 2>&1; then
-  STOP_REASON="profile-busy-before-start"; log "PREFLIGHT_FAIL profile busy"; exit 1
+  STOP_REASON="profile-busy-before-start"; EXIT_CODE=32; log "PREFLIGHT_FAIL profile busy"; exit 32
 fi
 caffeinate -dims -w $$ &
 log "DRIVER_START totalMin=$TOTAL_MIN fromUnit=$FROM_UNIT deadline=$(date -r "$DEADLINE" '+%F %T')"
@@ -206,6 +228,7 @@ while :; do
   done
   if [ "$START_OK" -ne 1 ]; then
     STOP_REASON="startup-check-failed"
+    EXIT_CODE=$(rc_for_stop startup-check-failed)
     log "STARTUP_CHECK_FAIL segLog=${SEG_LOG:-none} (3 分钟内没有 RUN_START+ENTRY)"
     notify "第 $SEG_INDEX 段 3 分钟没跑起来，已停止"
     kill "$CHILD_PID" 2>/dev/null
@@ -233,15 +256,18 @@ while :; do
       LAST_NODE="$CUR_NODE"
       if ! wait_profile_free; then
         STOP_REASON="profile-busy-between-segments"
+        EXIT_CODE=$(rc_for_stop profile-busy-between-segments)
         log "DRIVER_STOP profile still busy"
         break
       fi
       sleep 5 ;;
     stop:*)
       STOP_REASON="${ACTION#stop:}"
-      log "DECIDE $STOP_REASON"
+      EXIT_CODE=$(rc_for_stop "$STOP_REASON")
+      log "DECIDE $STOP_REASON exitCode=$EXIT_CODE"
       break ;;
   esac
 done
 
-log "DRIVER_DONE reason=${STOP_REASON:-unknown} segs=$SEG_INDEX"
+log "DRIVER_DONE reason=${STOP_REASON:-unknown} segs=$SEG_INDEX exitCode=$EXIT_CODE"
+exit "$EXIT_CODE"

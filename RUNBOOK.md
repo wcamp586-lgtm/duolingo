@@ -285,3 +285,65 @@ cd /Users/fengzhao/Projects/duolingo && node auto-runner.js --minutes 180 2>&1 |
 - `course-path.json` 是 11-04 的快照，`--dry-run` 的队列只能粗看；真实队列来自服务器实时进度
 - `read-xp.js` 里写死了未加密的 user id `769346152`，换账号要改
 - 运行环境变动过两次（Chrome 被卸载、活动课程被切到日语），每次开跑前的三步检查就是为这个
+
+---
+
+## 十、长跑驱动：`run-long.sh` 退出码与阻塞键（2026-12-05）
+
+### 启动与自测
+
+```bash
+cd /Users/fengzhao/Projects/duolingo
+bash run-long.sh <总分钟数> <起始单元>      # 会先复制到 runs/run-long-<时间>.sh 再执行副本
+bash run-long.sh 1 96 --self-test          # 离线自测，不刷课
+bash run-long.sh 1 99 --notify-test        # 只测通知链路，不刷课
+```
+
+运行期间可以改源文件，本次运行用的是 `runs/` 副本；改动从下一次运行生效。
+
+### 驱动退出码（`DRIVER_EXIT` / 进程退出码）
+
+| 退出码 | STOP_REASON | 含义 | 自动重启 |
+|---:|---|---|---|
+| 0 | `time-up` | 跑满总时长 | — |
+| 10 | `same-node-blocked-twice` | 同一节点+同一状态连续 2 次阻塞 | 不再重启 |
+| 20 | `security` | 401/403/429、登录失效、验证码、付费确认 | 绝不重启 |
+| 31 | `startup-check-failed` | 段启动 3 分钟内没有 `RUN_START`+`ENTRY` | 不重启 |
+| 32 | `profile-busy-before-start` / `profile-busy-between-segments` | `profile/` 被占用 | 不重启 |
+| 33 | `unexpected-exit-<code>` | 段以未约定退出码结束 | 不重启 |
+| 1 | `no-system-chrome` | 找不到系统 Chrome | 不重启 |
+| 130 / 143 | `signal-SIGINT` / `signal-SIGTERM` | Ctrl-C / kill | — |
+
+段内（`run-french-cycle.js` / `auto-runner.js`）：0 正常、10 节点级阻塞、20 账号安全、30 停滞看门狗。
+
+### 阻塞键
+
+- runner 在阻塞点打 `BLOCK_KEY pos=… node=<id> state=… finished=x/y reason=…`。
+- 驱动取 `<node>@<state>` 作为阻塞键：同一键连续 2 次才判 `same-node-blocked-twice`；
+  状态推进（如 `passed → legendary`）会重新计数。没有 `BLOCK_KEY` 时回退位置键 `sXuYlZ`。
+
+### 节点级失败的统一复判
+
+- `NODE_FAIL` / 故事收尾点不动 / `LEGENDARY_NO_ENTRY` 等，在计入阻塞或退出码 10 之前，
+  先按节点状态复判一次（`policy.recheckOutcome`，复用 `settleOutcome`）：
+  节点已推进 → `SETTLE_AFTER_READBACK source=node-state` 记结算；没推进才算失败。
+- `unit_review` 没有独立传说入口：先回 `/learn` 刷新、重读节点状态，已 `legendary` 就记
+  `LEGENDARY_NO_ENTRY_ACCEPTED` 继续。
+- 故事结束按钮 `stories-player-continue` 处于「…」过渡态时，首次点击后观察 10 秒，
+  仍有界重试 2 次（每次 6 秒），才交给上面的节点状态复判。
+
+### 一次运行的产物
+
+| 产物 | 位置 |
+|---|---|
+| 主日志（SEG_/DECIDE/DRIVER_EXIT/NOTIFY） | `auto-long-<时间>.log` |
+| 分段日志 | `auto-cycle-fr-<N>min-<ISO>.log` |
+| 停止标记 | `STOPPED-<时间>.txt` |
+| 阻塞诊断 | `diag/<ISO>/info.json` + `screen.png` |
+| 运行副本 | `runs/run-long-<时间>.sh` |
+
+停止时三重通知：`osascript` 横幅 + `afplay` 提示音 + 停止标记。`NOTIFY osascript_rc=0`
+只代表命令被接受；确认真实弹出看系统日志里 `com.apple.ScriptEditor2` 的 `actually deliver`。
+
+停止后接手顺序：确认无残留进程与 `profile/Singleton*` → 读 `STOPPED-*.txt` 与 `DRIVER_EXIT` →
+需要定位阻塞看 `diag/` 最近目录 → `node read-xp.js` 核对进度后再起跑。
