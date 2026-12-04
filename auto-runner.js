@@ -1197,6 +1197,15 @@ async function main() {
       mode = batch.mode;
       slots = batch.slots;
       if (slots.some(slot => inScope(slot)) && slots.every(slot => skipped.has(slot.id) || retry.skipped.has(slot.id))) {
+        // 阻塞键：节点 id + 当前节点状态
+        const stuck = slots.find(slot => inScope(slot));
+        const lv = stuck ? (findCourseLevel(course, stuck) || {}) : null;
+        if (stuck) {
+          console.log('BLOCK_KEY pos=s' + stuck.sectionIndex + 'u' + stuck.unitIndex + 'l' + stuck.levelIndex
+            + ' node=' + stuck.id + ' state=' + (lv.state || '?')
+            + ' finished=' + (lv.finishedSessions ?? '?') + '/' + (lv.totalSessions ?? '?')
+            + ' reason=unit-unverified');
+        }
         throw new Error('当前单元仍有未验收节点，停止推进');
       }
     } else {
@@ -1225,6 +1234,17 @@ async function main() {
   // cycle 模式无人值守：节点级卡住不再挂窗口等人，落诊断后按退出码 10 退出。
   const blockAndExit = async (reason) => {
     if (!cycle) return false;
+    // 阻塞键：节点 id + 阻塞时的节点状态，供驱动判断「是不是同一个阻塞」（状态推进了就不算同一个）
+    try {
+      const t = active && active.slot;
+      const lv = (active && active.level) || {};
+      if (t) {
+        console.log('BLOCK_KEY pos=s' + t.sectionIndex + 'u' + t.unitIndex + 'l' + t.levelIndex
+          + ' node=' + t.id + ' state=' + (lv.state || '?')
+          + ' finished=' + (lv.finishedSessions ?? '?') + '/' + (lv.totalSessions ?? '?')
+          + ' reason=' + String(reason).slice(0, 60));
+      }
+    } catch (e) {}
     try {
       await writeDiag(page, reason, {
         active: active ? {

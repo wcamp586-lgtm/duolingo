@@ -38,6 +38,13 @@ startup_ready() {
   return 0
 }
 
+# 阻塞键解析：取段日志最后一条 BLOCK_KEY，拼成 <节点id>@<状态>；没有就返回空。
+block_key_from_log() {
+  local f="$1"
+  [ -n "$f" ] && [ -f "$f" ] || { printf ''; return 0; }
+  grep '^BLOCK_KEY ' "$f" 2>/dev/null | tail -1 | sed -n 's/.* node=\([^ ]*\) state=\([^ ]*\).*/\1@\2/p'
+}
+
 # 运行副本保护：只有非副本进程（RUN_LONG_COPY != 1）才复制自己，副本内不再复制。
 needs_copy() { [ "${1:-0}" != "1" ]; }
 
@@ -51,10 +58,15 @@ if [ "$SELF_TEST" = "--self-test" ]; then
   check "10 同一节点两次 → stop" stop:same-node-blocked-twice "$(decide_next 10 s3u96l12 s3u96l12)"
   check "30 新节点 → restart-same" restart-same "$(decide_next 30 s3u95l9 s3u96l12)"
   check "30 同一节点两次 → stop" stop:same-node-blocked-twice "$(decide_next 30 s3u96l12 s3u96l12)"
+  check "同一节点但状态推进（node@state 变了）→ restart-same" restart-same "$(decide_next 10 e302c@legendary e302c@passed)"
   check "20 → 立即停" stop:security "$(decide_next 20 s3u96l12 '')"
   check "20 即使节点不同也立即停" stop:security "$(decide_next 20 s3u97l1 s3u96l12)"
   check "未知退出码 → 停" stop:unexpected-exit-1 "$(decide_next 1 s3u96l12 '')"
   tmpd=$(mktemp -d)
+  printf 'BLOCK_KEY pos=s3u99l12 node=e302c state=passed finished=0/1 reason=unit-unverified\n' > "$tmpd/block.log"
+  printf 'ENTRY s3u99l0 x → /lesson\n' > "$tmpd/noblock.log"
+  check "阻塞键取自 BLOCK_KEY 的 node@state" e302c@passed "$(block_key_from_log "$tmpd/block.log")"
+  check "没有 BLOCK_KEY 时阻塞键为空（回退位置键）" "" "$(block_key_from_log "$tmpd/noblock.log")"
   printf 'RUN_START x\n' > "$tmpd/only-start.log"
   printf 'RUN_START x\nENTRY s3u96l0 ...\n' > "$tmpd/ready.log"
   : > "$tmpd/empty.log"
@@ -207,9 +219,11 @@ while :; do
   CHILD_PID=""
   LAST_SETTLEMENT=$(grep '^SETTLED ' "$SEG_LOG" 2>/dev/null | tail -1)
   LAST_ENTRY=$(grep '^ENTRY ' "$SEG_LOG" 2>/dev/null | tail -1)
-  CUR_NODE=$(printf '%s\n' "$LAST_ENTRY" | sed -n 's/^ENTRY \(s[0-9]*u[0-9]*l[0-9]*\).*/\1/p')
-  [ -n "$CUR_NODE" ] || CUR_NODE="$LAST_NODE"
-  log "SEG_END n=$SEG_INDEX code=$CODE node=${CUR_NODE:-none}"
+  CUR_POS=$(printf '%s\n' "$LAST_ENTRY" | sed -n 's/^ENTRY \(s[0-9]*u[0-9]*l[0-9]*\).*/\1/p')
+  # 阻塞键 = 节点 id + 阻塞时的节点状态（runner 打的 BLOCK_KEY）；状态推进了就算不同阻塞，重新计数。
+  CUR_KEY=$(block_key_from_log "$SEG_LOG")
+  CUR_NODE=${CUR_KEY:-${CUR_POS:-$LAST_NODE}}
+  log "SEG_END n=$SEG_INDEX code=$CODE node=${CUR_NODE:-none} key=${CUR_KEY:-none}"
 
   ACTION=$(decide_next "$CODE" "$CUR_NODE" "$LAST_NODE")
   case "$ACTION" in
