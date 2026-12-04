@@ -163,7 +163,7 @@ async function runCase(options) {
   let result = null;
   let error = null;
   try {
-    const onTarget = (li) => ({ courseId: 'C', sectionIndex: 3, unitIndex: 71, levelIndex: li, id: 'uuid-practice-71-' + li, type: 'practice', name: 'Course Practice 70' });
+    const onTarget = (li) => ({ courseId: 'C', sectionIndex: 3, unitIndex: 71, levelIndex: li, id: 'uuid-practice-71-' + li, type: options.nextType || 'practice', name: 'Course Practice 70' });
     result = await autoRunner.prepareDeferredRadio(page, async () => {}, {
       sectionIndex: 3, unitIndex: 71, levelIndex: 0, id: 's3u71l0', name: 'Le théâtre à Montréal',
     }, onTarget, options.nextLevel);
@@ -261,11 +261,34 @@ async function main() {
     assert.ok(!r.logs.some((line) => line.includes('RADIO_SKIPPED')));
   });
 
-  await t('后继是宝箱，跳过不推进时，使用已确认的电台自身入口', async () => {
-    const r = await runCase({ hasLater: true, selfCount: 1, selfText: '听力练习 +60 经验',
+  await t('跳过走不通（后继是宝箱、扫不到「开始」）→ 回退做电台课', async () => {
+    const r = await runCase({ hasLater: true, startCount: 0, selfCount: 1, selfText: '听力练习 +60 经验',
       unitText: 'Le théâtre à Montréal 听力练习 +60 经验', nextLevel: { type: 'chest' } });
     assert.equal(r.error, null);
     assert.equal(r.result.radioDirect, true);
+    assert.ok(r.logs.some((line) => /RADIO_DIRECT id=s3u71l0 entry="听力练习 \+60 经验"/.test(line)));
+  });
+
+  await t('跳过后继是 unit_review：入口是 skill-path-unit-test 的「开始」链接 → RADIO_ADVANCED', async () => {
+    const r = await runCase({ nextLevel: { type: 'unit_review' }, nextType: 'unit_review' });
+    assert.equal(r.error, null);
+    assert.equal(r.result.advanced, true);
+    assert.equal(r.result.nextSlot.type, 'unit_review');
+    assert.ok(r.logs.some((line) => /RADIO_ADVANCED .* type=unit_review/.test(line)));
+  });
+
+  await t('点「稍后选择」失败 → 回退做电台课成功', async () => {
+    const r = await runCase({ laterClickThrows: true, selfCount: 1, selfText: '听力练习 +30 经验',
+      unitText: 'Le théâtre à Montréal 听力练习 +30 经验' });
+    assert.equal(r.error, null);
+    assert.equal(r.result.radioDirect, true);
+  });
+
+  await t('跳过失败且没有电台入口 → RADIO_SKIP_CLICK_FAILED，不记成功', async () => {
+    const r = await runCase({ laterClickThrows: true, selfCount: 0 });
+    assert.ok(r.error);
+    assert.match(r.error.message, /RADIO_SKIP_CLICK_FAILED/);
+    assert.ok(!r.logs.some((line) => line.includes('RADIO_ADVANCED')));
   });
 
   await t('根本没有「稍后选择」入口 → RADIO_UNSUPPORTED', async () => {

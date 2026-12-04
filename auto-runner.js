@@ -742,11 +742,55 @@ async function waitForCourseScreen(page, tries = 12) {
 // 只有同一 unit 的正确后续节点打开、点「开始」成功、并且题目/挑战容器真的出现，
 // 才打唯一一条 RADIO_ADVANCED（带下一节点 id 和页面证据）。拿不到证据一律抛错，
 // 由外层按待处理记录（不记成功、本次运行不再重试这一关）。
-async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel) {
+// 电台自身入口（唯一「听力练习 +N 经验」）：点开气泡 → 点它 → 确认进入 /lesson。
+// 用户规则：跳过走不通时，回退到「把这关电台做完」。成功返回 entry，失败返回 null。
+async function enterRadioDirect(page, slot, check) {
+  await check();
+  await page.goto(ORIGIN + '/learn', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(6000);
+  await page.keyboard.press('Escape').catch(() => {});
+  const unit = page.locator('[data-test="skill-path-unit-' + slot.unitIndex + '"]').first();
+  await unit.waitFor({ timeout: 15000 }).catch(() => {});
+  await unit.scrollIntoViewIfNeeded({ timeout: 6000 }).catch(() => {});
+  await page.waitForTimeout(800);
+  const radio = unit.locator('[data-test^="skill-path-level-' + slot.levelIndex + ' "][data-test*="duo_radio"]').first();
+  await radio.scrollIntoViewIfNeeded().catch(() => {});
+  await page.waitForTimeout(500);
+  const isLessonRoute = (url) => url.origin === ORIGIN && /^\/lesson(?:\/|$)/.test(url.pathname);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await radio.click({ timeout: 6000 }).catch(() => {});
+    let entry = null;
+    for (let w = 0; w < 8; w++) {
+      await page.waitForTimeout(1000);
+      const links = unit.locator('a[data-test*="skill-path-state"]').filter({ visible: true });
+      const n = await links.count().catch(() => 0);
+      const cands = [];
+      for (let i = 0; i < n; i++) {
+        const el = links.nth(i);
+        const text = String(await el.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+        if (!/^听力练习\s*\+\d+\s*经验$/.test(text)) continue;
+        cands.push({ loc: el, text });
+      }
+      if (cands.length === 1) { entry = cands[0]; break; }
+      if (cands.length > 1) throw new Error('RADIO_DIRECT_AMBIGUOUS candidates=' + cands.length);
+    }
+    if (!entry) continue;
+    await check();
+    await entry.loc.click({ timeout: 5000 }).catch(() => {});
+    await page.waitForURL(isLessonRoute, { waitUntil: 'commit', timeout: 25000 }).catch(() => {});
+    await page.waitForTimeout(1200);
+    if (!isLessonRoute(new URL(page.url()))) continue;
+    console.log('RADIO_DIRECT id=' + slot.id + ' entry=' + JSON.stringify(entry.text) + ' after=defer-fallback');
+    return { url: new URL(page.url()), deferred: true, skipped: false, radioDirect: true };
+  }
+  return null;
+}
+
+async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel, { forceDefer = false } = {}) {
   await check();
   await page.goto(ORIGIN + '/learn', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
   // 学习路径是客户端渲染的，法语课常见要 7-9 秒才出现；3 秒时 unit 还不存在
-  const unit = page.locator('[data-test="skill-path-unit-' + slot.unitIndex + '"]').first();
+  let unit = page.locator('[data-test="skill-path-unit-' + slot.unitIndex + '"]').first();
   await unit.waitFor({ timeout: 15000 }).catch(() => {});
   await page.waitForTimeout(1500);
   await unit.scrollIntoViewIfNeeded({ timeout: 6000 }).catch(() => {});
@@ -779,25 +823,10 @@ async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel) {
     }
     if (laterCount || picks.length) break;
   }
-  // 优先电台自身入口（唯一「听力练习 +N 经验」）：直接进电台课完成整关。
-  // 跳过内容只在「其后有可进入的课程节点」时才有意义——unit 75 l2 后继是宝箱，
-  // 旧逻辑优先「稍后选择」，跳过后找不到可进入的课程，报 RADIO_NO_PROGRESS 且 radio 仍 active。
-  if (picks.length === 1) {
-    const unitText = String(await unit.evaluate((el) => (el.innerText || '').replace(/\s+/g, ' ').trim()).catch(() => ''));
-    if (!unitText.includes(String(slot.name || '').trim())) {
-      throw new Error('RADIO_UNSUPPORTED 电台自身入口标题不匹配目标节点 name=' + slot.name);
-    }
-    await check();
-    await picks[0].loc.click({ timeout: 5000 });
-    const isLessonRoute = url => url.origin === ORIGIN && /^\/lesson(?:\/|$)/.test(url.pathname);
-    await page.waitForURL(isLessonRoute, { waitUntil: 'commit', timeout: 25000 }).catch(() => {});
-    await page.waitForTimeout(1000);
-    if (!isLessonRoute(new URL(page.url()))) throw new Error('RADIO_NO_PROGRESS 电台自身入口未进入 /lesson');
-    console.log('RADIO_DIRECT id=' + slot.id + ' entry=' + JSON.stringify(picks[0].text));
-    return { url: new URL(page.url()), deferred: true, skipped: false, radioDirect: true };
-  }
+  // 用户规则（2026-12-04）：有可靠「稍后选择」就优先跳过；跳过走不通时，才回到这关把电台本身做完。
   if (!laterCount) {
-    // 没有「跳过内容」入口、也没有唯一电台入口：记待处理，不猜。
+    const direct = (!forceDefer && picks.length === 1) ? await enterRadioDirect(page, slot, check) : null;
+    if (direct) return direct;
     throw new Error('RADIO_UNSUPPORTED 无跳过入口，电台自身入口不唯一 candidates=' + picks.length);
   }
   const beforeUrl = page.url();
@@ -808,16 +837,36 @@ async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel) {
     await later.click({ timeout: 5000 });
     clicked = true;
   } catch (e) {}
-  if (!clicked) throw new Error('RADIO_SKIP_CLICK_FAILED 点击「稍后选择」失败');
+  if (!clicked) {
+    // 跳过入口点不动也算「跳过走不通」：按用户规则回退把这关电台做完。
+    const direct = forceDefer ? null : await enterRadioDirect(page, slot, check);
+    if (direct) return direct;
+    throw new Error('RADIO_SKIP_CLICK_FAILED 点击「稍后选择」失败');
+  }
   await page.waitForTimeout(2500);
   // 弹窗收起只是必要条件，不是推进证据。完全没变化才判 RADIO_SKIP_NO_CHANGE。
   const afterUrl = page.url();
   const afterText = await page.evaluate(() => (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 300)).catch(() => '');
   const laterGone = (await later.count().catch(() => 1)) === 0;
   if (!laterGone && afterUrl === beforeUrl && afterText === beforeText) {
+    const direct = forceDefer ? null : await enterRadioDirect(page, slot, check);
+    if (direct) return direct;
     throw new Error('RADIO_SKIP_NO_CHANGE 点击「稍后选择」后页面未变化');
   }
   // 复用路径 DOM 上的节点状态（不发新请求）：同一 unit 往后第一个能点开且有「开始」的节点。
+  // 平台状态常常晚一拍（RUNBOOK：radio 延后后 API 仍 locked）：第一遍扫不到就刷新 /learn 再扫一遍
+  // （2026-12-03 u95l9 实测：点完「稍后选择」同一屏扫不到「开始」，刷新后才有）。
+  for (let pass = 0; pass < 2; pass++) {
+  if (pass === 1) {
+    console.log('RADIO_SKIP_RETRY_RELOAD id=' + slot.id);
+    await page.goto(ORIGIN + '/learn', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(6000);
+    await page.keyboard.press('Escape').catch(() => {});
+    unit = page.locator('[data-test="skill-path-unit-' + slot.unitIndex + '"]').first();
+    await unit.waitFor({ timeout: 15000 }).catch(() => {});
+    await unit.scrollIntoViewIfNeeded({ timeout: 6000 }).catch(() => {});
+    await page.waitForTimeout(800);
+  }
   for (let li = slot.levelIndex + 1; li <= slot.levelIndex + 4; li++) {
     const nextId = 's' + (slot.sectionIndex ?? 0) + 'u' + slot.unitIndex + 'l' + li;
     const node = unit.locator('[data-test^="skill-path-level-' + li + ' "]').first();
@@ -883,7 +932,13 @@ async function prepareDeferredRadio(page, check, slot, onTarget, nextLevel) {
     console.log('RADIO_ADVANCED id=' + slot.id + ' next=' + nextSlot.id + ' type=' + nextSlot.type + ' evidence=question url=' + state.url);
     return { url: new URL(page.url()), deferred: true, skipped: true, advanced: true, nextId: nextSlot.id, nextSlot };
   }
-  throw new Error('RADIO_NO_PROGRESS reason=弹窗已收起但未找到可进入的下一节点');
+  }
+  // 跳过走不通（含刷新重试）：按用户规则回退把这关电台做完；这一步也失败才记为未验收。
+  if (!forceDefer) {
+    const direct = await enterRadioDirect(page, slot, check);
+    if (direct) return direct;
+  }
+  throw new Error('RADIO_NO_PROGRESS reason=跳过走不通，回退做电台也没能进课');
 }
 
 const normalizeEllipsis = (s) => String(s || '')
@@ -1048,6 +1103,8 @@ async function main() {
   const cycle = process.argv.includes('--cycle');
   // 本次运行内确定进不去的节点（传奇入口已消失），不再重试
   const skipped = new Set();
+  // 电台课遇到判不出形状的判定题：已降级成「稍后选择」的节点，避免再次直入同一节电台课
+  const radioFallback = new Set();
   // 节点维度与批次维度的失败计数分开：同节点 2 次失败换节点，5 个不同节点连续失败才停
   const retry = policy.createRetryTracker();
   const entryEvidence = new Map();
@@ -1075,7 +1132,7 @@ async function main() {
     } else {
       slots = mode === 'normal' ? policy.planNormal(course) : policy.planCourse(course).candidates;
     }
-    return slots.filter(slot => inScope(slot) && !skipped.has(slot.id) && !retry.skipped.has(slot.id));
+    return slots.filter(slot => inScope(slot) && !skipped.has(slot.id) && !radioFallback.has(slot.id) && !retry.skipped.has(slot.id));
   };
   if (process.argv.includes('--dry-run')) {
     const course = JSON.parse(fs.readFileSync(path.join(__dirname, 'course-path.json'), 'utf8'));
@@ -1377,6 +1434,30 @@ async function main() {
           logChains(progress.course);
           console.log('STOP ' + JSON.stringify(budget()));
           return;
+        }
+        // 电台听力课里的判断题形状识别不了（RADIO_JUDGE_SHAPE_UNRESOLVED 等）：
+        // 按用户约定「跳过这类题」——放弃这节电台课，回路径上改用「稍后选择」推进到后继节点。
+        // 同一节点只降级一次；降级后仍卡就停手保留窗口，不无限重试。
+        if (/RADIO_QUIZ_BLOCKED|RADIO_JUDGE_SHAPE_UNRESOLVED/.test(error.message) && slot.type === 'duo_radio' && active && active.radioDirect) {
+          if (radioFallback.has(slot.id)) {
+            keepOpen = true;
+            console.log('STOP radio-blocked-again（同一节点已降级仍卡：' + error.message.slice(0, 100) + '；窗口保留）');
+            return;
+          }
+          radioFallback.add(slot.id);
+          console.log('RADIO_QUIZ_SKIP_FALLBACK id=' + slot.id + ' reason=' + error.message.slice(0, 100));
+          progress = await readProgress().catch(() => progress);
+          const fbNextLevel = levelAt(progress.course, slot.sectionIndex, slot.unitIndex, slot.levelIndex + 1);
+          try {
+            const fb = await prepareDeferredRadio(page, check, slot, bindTarget, fbNextLevel, { forceDefer: true });
+            console.log('RADIO_QUIZ_SKIP_OK id=' + slot.id + ' advanced=' + !!fb.advanced + ' next=' + (fb.nextId || ''));
+            active = null;
+            continue;
+          } catch (fallbackError) {
+            keepOpen = true;
+            console.log('STOP radio-skip-failed（' + fallbackError.message.slice(0, 100) + '；窗口保留）');
+            return;
+          }
         }
         // 故事题已全部答完、结束按钮不在或不可点：按用户约定收尾，不重试、不轮询
         if (/RADIO_QUIZ_BLOCKED|RADIO_TAP_PARTIAL/.test(error.message)) {
