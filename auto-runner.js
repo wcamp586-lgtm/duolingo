@@ -590,7 +590,9 @@ async function audioState(page) {
 
 // 收尾：用 locator.click（Playwright actionability：滚动、等可点、遮挡检测），
 // 不用坐标点击、不强制点击。点后签名（含控件存在性）必须变化才继续。
-async function finishStory(page, check, session) {
+async function finishStory(page, check, session, options = {}) {
+  // 结束控件「…」过渡态的重试预算（音频尾段/结算请求在飞）：默认再点 2 次，每次最多等 6 秒。
+  const { retries = 2, retryWaitMs = 6000 } = options;
   // 总边界：故事元素数量 + 少量余量；不靠无条件加次数。
   const total = Array.isArray(session && session.elements) ? session.elements.length : 0;
   const maxClicks = Math.min(Math.max(total + 5, 8), 60);
@@ -680,7 +682,26 @@ async function finishStory(page, check, session) {
       after: afterSnap && afterSnap.extra,
       sigChanged: changed,
     });
-    if (!changed) { await dumpStoryEndDom(page); return 'no-change ' + picked.spec; }
+    if (!changed) {
+      // 取证（2026-12-04 diag 13-01-09）：结束页只有 [data-test="stories-player-continue"]，
+      // 文字为空、绿色「…」，一次点击后 10 秒无签名变化——这是尾段音频/结算请求在飞的过渡态，
+      // 不立刻判人工：同一控件再点 retries 次，每次 retryWaitMs 内仍无变化才返回 no-change，
+      // 由上层统一节点状态复判（SETTLE_AFTER_READBACK source=node-state）决定结算还是阻塞。
+      let retried = 0;
+      while (!changed && retried < retries) {
+        retried++;
+        storyDiag({ event: 'click-retry', clicks, total, spec: picked.spec, round: retried, audio: await audioState(page) });
+        await picked.loc.click({ timeout: 5000 }).catch(() => {});
+        for (let i = 0; i < Math.max(1, Math.ceil(retryWaitMs / 1000)); i++) {
+          await page.waitForTimeout(1000);
+          if (LEARN.test(page.url())) return 'advanced';
+          const s2 = await storyUiSnapshot(page);
+          if (s2.sig !== sig) { changed = true; sig = s2.sig; break; }
+        }
+      }
+      if (!changed) { await dumpStoryEndDom(page); return 'no-change ' + picked.spec; }
+      storyDiag({ event: 'story-progress', clicks, total, spec: picked.spec, retried, after: (await storyUiSnapshot(page)).extra });
+    }
     clicks++;
     // 点击后出现后续实际题目：交回应答逻辑，别继续当阅读页
     const choiceCount = await page.locator('[data-test="stories-choice"]:visible').count().catch(() => 0);

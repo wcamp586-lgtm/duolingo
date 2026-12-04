@@ -120,7 +120,7 @@ async function main() {
     assert.equal(counters.end(), 1);
   });
 
-  await t('结束控件点了但页面没变：只点一次，抛需要人工，不重复盲点', async () => {
+  await t('结束控件点了但页面没变：有界重试后抛需要人工，不无限盲点', async () => {
     const { page, counters } = makePage({ endControl: true, endNavigates: false });
     const target = { slot: { type: 'story' }, data: { elements: [{ type: 'MULTIPLE_CHOICE', answers: [] }] }, mode: 'normal', startedAt: Date.now() };
     const orig = storyRunner.step;
@@ -131,7 +131,8 @@ async function main() {
     assert.ok(error);
     assert.match(error.message, /STORY_DONE_NEEDS_USER/);
     assert.match(error.message, /no-change/);
-    assert.equal(counters.end(), 1, '没变化不应重复点击');
+    // 首次点击 + 「…」过渡态重试 2 次（每次 6 秒）后停止，交给节点状态复判；不无限盲点
+    assert.ok(counters.end() <= 3, '重试必须有界，实际点击 ' + counters.end());
   });
 
   console.log(`结果: ${pass} 通过, ${fail} 失败`);

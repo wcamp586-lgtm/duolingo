@@ -52,11 +52,30 @@ async function main() {
       await page.close();
     });
 
-    await t('点击后页面没变化：停滞一次即停，不盲点', async () => {
+    await t('点击后页面没变化：重试用尽仍无变化才判 no-change', async () => {
       const page = await browser.newPage();
       await page.setContent(`<div>${'固定前部文本 '.repeat(20)}</div><button data-test="stories-player-continue">继续</button>`);
-      const result = await autoRunner.finishStory(page, async () => {}, { elements: [{}] });
+      const result = await autoRunner.finishStory(page, async () => {}, { elements: [{}] }, { retries: 1, retryWaitMs: 1000 });
       assert.match(result, /^no-change/);
+      await page.close();
+    });
+
+    await t('结束按钮「…」过渡态：第一次点无变化、第二次推进 → 重试后判 advanced', async () => {
+      const page = await browser.newPage();
+      await page.route('https://www.duolingo.com/learn', (route) => route.fulfill({ contentType: 'text/html', body: '<html><body>learn</body></html>' }));
+      await page.setContent(`
+        <div>${'固定前部文本 '.repeat(20)}</div>
+        <button id="next" data-test="stories-player-continue">…</button>
+        <script>
+          let n = 0;
+          document.getElementById('next').addEventListener('click', () => {
+            n++;
+            if (n >= 2) location.href = 'https://www.duolingo.com/learn';
+          });
+        </script>
+      `);
+      const result = await autoRunner.finishStory(page, async () => {}, { elements: [{}] }, { retries: 2, retryWaitMs: 1500 });
+      assert.equal(result, 'advanced');
       await page.close();
     });
 

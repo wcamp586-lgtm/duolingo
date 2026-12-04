@@ -88,8 +88,8 @@ async function main() {
     await t('不会误报无题页面超时、也不会空转', () => {
       assert.ok(solveError);
       assert.doesNotMatch(solveError.message, /无题页面停滞/);
-      // 结束控件最多点一次并观察 10 秒；超过就是空转
-      assert.ok(solveMs < 15000, '应在结束控件验证窗口内退出，实际 ' + solveMs + 'ms');
+      // 结束控件：首次点后观察 10 秒 + 「…」过渡态重试 2 次（各 6 秒）；超过就是空转
+      assert.ok(solveMs < 30000, '应在结束控件验证窗口内退出，实际 ' + solveMs + 'ms');
     });
 
     await t('done 不会调用 progress.touch()', () => {
