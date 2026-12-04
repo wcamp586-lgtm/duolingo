@@ -207,5 +207,12 @@ test('统一节点复判：只看节点自身推进（复用 settleOutcome），
   assert.equal(policy.recheckOutcome({ mode: 'normal', stateBefore: 'passed', sessionsBefore: { finishedSessions: 1, totalSessions: 1 }, stateAfter: 'passed', sessionsAfter: { finishedSessions: 1, totalSessions: 1 } }), 'unconfirmed', '节点没推进 → 阻塞');
 });
 
+test('unit_review 无传奇入口：只有刷新后真的 legendary 才算验收通过', () => {
+  assert.equal(policy.acceptUnitReviewGold({ type: 'unit_review', stateAfter: 'legendary' }), true, '已金 → 通过');
+  assert.equal(policy.acceptUnitReviewGold({ type: 'unit_review', stateAfter: 'passed' }), false, '仍 passed → 不算通过');
+  assert.equal(policy.acceptUnitReviewGold({ type: 'unit_review', stateAfter: null }), false, '读不到状态 → 不算通过');
+  assert.equal(policy.acceptUnitReviewGold({ type: 'skill', stateAfter: 'legendary' }), false, '只对 unit_review 生效');
+});
+
 console.log(`结果: ${passed} 通过, 0 失败`);
 

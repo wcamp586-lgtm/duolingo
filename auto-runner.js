@@ -1409,6 +1409,25 @@ async function main() {
       await check();
       if (!budget().mayStartNext) throw new Error('RUN_BUDGET_REACHED');
     };
+    // unit_review 没有独立传说入口（待办项）：退出码 10 之前刷新路径页、重读节点状态，
+    // 已经变 legendary（多为整单元全金后连带）就算验收通过并继续。其他类型返回 false 走原逻辑。
+    const recheckUnitReviewGold = async (target) => {
+      if (!target || target.type !== 'unit_review') return false;
+      await page.goto(ORIGIN + '/learn', { timeout: 45000 }).catch(() => {});
+      await page.waitForTimeout(3000);
+      const fresh = await readProgress(target).catch(() => null);
+      const stateNow = fresh ? (findCourseLevel(fresh.course, target)?.state ?? null) : null;
+      console.log('LEGENDARY_NO_ENTRY_RECHECK id=' + target.id + ' type=unit_review state=' + stateNow);
+      if (!policy.acceptUnitReviewGold({ type: target.type, stateAfter: stateNow })) return false;
+      if (fresh) progress = fresh;
+      completed++;
+      retry.ok(target.id);
+      skipped.delete(target.id);
+      active = null;
+      console.log('LEGENDARY_NO_ENTRY_ACCEPTED id=' + target.id + ' state=legendary source=node-state');
+      return true;
+    };
+
     // 挂起节点复查：只在「单元收尾」时调用（队列里已没有别的可做节点，或批次被封）
     const recheckHeldNodes = async () => {
       if (!heldNodes.size) return 0;
@@ -1718,6 +1737,7 @@ async function main() {
         // 节点气泡里没有 legendary-node-button：平台不提供独立传说入口，记一次跳过，不算失败
         const noEntry = /^LEGENDARY_ENTRY_(MISSING|UNMATCHED|SCROLL_LIMIT|SECTION_UNREACHABLE)\b/.exec(error.message);
         if (noEntry) {
+          if (await recheckUnitReviewGold(slot)) continue;
           skipped.add(slot.id);
           // 只有真实看到气泡渲染且缺入口（MISSING）才算 observed-absent；
           // UNMATCHED / SCROLL_LIMIT / SECTION_UNREACHABLE 是没找到/没滚到/老段进不去，保留 unknown/unreachable
@@ -1731,6 +1751,7 @@ async function main() {
         }
         // 传奇入口消失说明这关已经不是"passed 未传奇"（多半结算了但进度没读出来），本次运行别再重试
         if (/没有有效的传奇入口/.test(error.message)) {
+          if (await recheckUnitReviewGold(slot)) continue;
           skipped.add(slot.id);
           console.log('SKIP_SLOT id=' + slot.id + ' 传奇入口不存在，本次运行不再重试');
           active = null;

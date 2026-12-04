@@ -239,4 +239,10 @@ function recheckOutcome({ mode = 'normal', wantState = 'passed', stateBefore = n
   return v === 'node-advanced' ? 'node-advanced' : 'unconfirmed';
 }
 
-module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession,chooseBubble,settleOutcome,recheckOutcome};
+// unit_review 无独立传说入口（2026-12-05）：刷新路径页重读节点状态后，只有真的变成 legendary
+// 才算验收通过；UNMATCHED/SCROLL_LIMIT 之类读不到状态时一律不算，避免把「没读到」当成功。
+function acceptUnitReviewGold({ type = '', stateAfter = null } = {}) {
+  return type === 'unit_review' && stateAfter === 'legendary';
+}
+
+module.exports={classifyLevel,planCourse,planNormal,nextCycleBatch,stopDecision,skipKind,createRetryTracker,chainReport,storyCoverAction,shouldClickSplash,shouldReloadForSession,chooseBubble,settleOutcome,recheckOutcome,acceptUnitReviewGold};
