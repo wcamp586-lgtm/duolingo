@@ -307,7 +307,7 @@ bash run-long.sh 1 99 --notify-test        # 只测通知链路，不刷课
 |---:|---|---|---|
 | 0 | `time-up` | 跑满总时长 | — |
 | 10 | `same-node-blocked-twice` | 同一节点+同一状态连续 2 次阻塞 | 不再重启 |
-| 20 | `security` | 401/403/429、登录失效、验证码、付费确认 | 绝不重启 |
+| 20 | `security` | 401/403/429、登录失效、验证码、付费确认（含段启动阶段的这些错误） | 绝不重启 |
 | 31 | `startup-check-failed` | 段启动 3 分钟内没有 `RUN_START`+`ENTRY` | 不重启 |
 | 32 | `profile-busy-before-start` / `profile-busy-between-segments` | `profile/` 被占用 | 不重启 |
 | 33 | `unexpected-exit-<code>` | 段以未约定退出码结束 | 不重启 |
@@ -323,6 +323,16 @@ bash run-long.sh 1 99 --notify-test        # 只测通知链路，不刷课
 - 整轮最多重启 **12 次**（第 13 次请求重启时停止，rc 35 `restart-limit`）。
 - **连续 2 段**各自运行不到 **5 分钟**就停（rc 34 `short-segments`），防止「起来就死」的循环；跑够 5 分钟会清零连续短段计数。
 - 每次 `SEG_END` 都记录 `secs=<段时长>`，`DECIDE restart-same` 记录 `restarts=/shortStreak=/segSecs=`。
+
+### 段启动期网络重试
+
+- 段启动 3 分钟内没有 `RUN_START`+`ENTRY` 时先归类日志：
+  - `net::ERR_*`（连接被重置/超时）→ **按 2/5/10 分钟退避重试，最多 3 次**；每次重试计入 12 次重启上限；
+    3 次都失败才 `startup-check-failed`（rc 31）。
+  - `HTTP 403/429`、验证码、登录失效 → 立即 `security`（rc 20），**不重试**。
+  - 其它原因 → 直接 `startup-check-failed`（rc 31）。
+- 日志会记 `STARTUP_CHECK_FAIL … kind=network|security|other`、`STARTUP_NET_RETRY n=… backoff=…s`、`STARTUP_GIVE_UP`。
+- 测试可用 `RUN_LONG_BACKOFF_SCALE=0` 把退避缩短为 0 秒（默认 1，即 2/5/10 分钟）。
 
 ### 阻塞键
 

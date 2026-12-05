@@ -55,6 +55,30 @@ rc_for_stop() {
   esac
 }
 
+# 启动期网络退避：第 1/2/3 次分别 2/5/10 分钟（RUN_LONG_BACKOFF_SCALE 只给测试缩短用）。
+backoff_for() {
+  local base
+  case "${1:-1}" in
+    1) base=120 ;;
+    2) base=300 ;;
+    *) base=600 ;;
+  esac
+  echo $(( base * ${RUN_LONG_BACKOFF_SCALE:-1} ))
+}
+
+# 启动失败归类：账号安全类（403/429/验证码/登录）→ security，绝不重试；net::ERR_* → network 可退避重试。
+startup_failure_kind() { # 段日志 段输出
+  local logf="${1:-}" outf="${2:-}" text
+  text=$( { [ -n "$logf" ] && [ -f "$logf" ] && cat "$logf"; [ -n "$outf" ] && [ -f "$outf" ] && cat "$outf"; } 2>/dev/null )
+  if printf '%s' "$text" | grep -qE 'HTTP (403|429)|验证码|登录失效|restriction'; then
+    echo security; return
+  fi
+  if printf '%s' "$text" | grep -qE 'net::ERR_'; then
+    echo network; return
+  fi
+  echo other
+}
+
 # 重启保护：整轮最多重启 12 次；连续 2 段各自跑不到 5 分钟就停（防止「起来就死」的循环）。
 restart_guard() { # restarts shortStreak
   if [ "${2:-0}" -ge 2 ]; then echo "stop:short-segments"; return; fi
@@ -109,6 +133,15 @@ if [ "$SELF_TEST" = "--self-test" ]; then
   check "重启保护：第 12 次重启仍允许" ok "$(restart_guard 12 0)"
   check "重启保护：第 13 次重启 → 停" stop:restart-limit "$(restart_guard 13 0)"
   check "重启保护：连续 2 段 < 5 分钟 → 停" stop:short-segments "$(restart_guard 2 2)"
+  check "网络退避：第 1 次 120s" 120 "$(RUN_LONG_BACKOFF_SCALE=1 backoff_for 1)"
+  check "网络退避：第 2 次 300s" 300 "$(RUN_LONG_BACKOFF_SCALE=1 backoff_for 2)"
+  check "网络退避：第 3 次 600s" 600 "$(RUN_LONG_BACKOFF_SCALE=1 backoff_for 3)"
+  printf 'BLOCKED page.goto: net::ERR_CONNECTION_CLOSED at https://www.duolingo.com/learn\n' > "$tmpd/net.log"
+  printf 'BLOCKED 关键请求 HTTP 429 too_many_requests\n' > "$tmpd/sec.log"
+  printf 'BLOCKED 未收到已登录账号的课程进度\n' > "$tmpd/other.log"
+  check "启动失败归类：net::ERR_* → network" network "$(startup_failure_kind "$tmpd/net.log" "")"
+  check "启动失败归类：HTTP 429 → security（不重试）" security "$(startup_failure_kind "$tmpd/sec.log" "")"
+  check "启动失败归类：其它 → other" other "$(startup_failure_kind "$tmpd/other.log" "")"
   check "首次启动需要复制到 runs/" ok "$(needs_copy 0 && echo ok || echo fail)"
   check "副本内 RUN_LONG_COPY=1 不再复制自己" fail "$(needs_copy 1 && echo ok || echo fail)"
   rm -rf "$tmpd"
@@ -131,6 +164,7 @@ STOP_REASON=""
 EXIT_CODE=0
 RESTARTS=0
 SHORT_STREAK=0
+NET_RETRIES=0
 LAST_NODE=""
 SEG_INDEX=0
 LAST_SETTLEMENT=""
@@ -244,13 +278,38 @@ while :; do
     kill -0 "$CHILD_PID" 2>/dev/null || break
   done
   if [ "$START_OK" -ne 1 ]; then
-    STOP_REASON="startup-check-failed"
-    EXIT_CODE=$(rc_for_stop startup-check-failed)
-    log "STARTUP_CHECK_FAIL segLog=${SEG_LOG:-none} (3 分钟内没有 RUN_START+ENTRY)"
-    notify "第 $SEG_INDEX 段 3 分钟没跑起来，已停止"
     kill "$CHILD_PID" 2>/dev/null
     wait "$CHILD_PID" 2>/dev/null
     CHILD_PID=""
+    KIND=$(startup_failure_kind "$SEG_LOG" "$SEG_OUT")
+    log "STARTUP_CHECK_FAIL segLog=${SEG_LOG:-none} kind=$KIND (3 分钟内没有 RUN_START+ENTRY)"
+    if [ "$KIND" = "security" ]; then
+      STOP_REASON="security"
+      EXIT_CODE=$(rc_for_stop security)
+      log "DECIDE security（启动期账号安全类，不重试）exitCode=$EXIT_CODE"
+      break
+    fi
+    if [ "$KIND" = "network" ] && [ "$NET_RETRIES" -lt 3 ]; then
+      NET_RETRIES=$((NET_RETRIES + 1))
+      RESTARTS=$((RESTARTS + 1))
+      GUARD=$(restart_guard "$RESTARTS" "$SHORT_STREAK")
+      if [ "$GUARD" != "ok" ]; then
+        STOP_REASON="${GUARD#stop:}"
+        EXIT_CODE=$(rc_for_stop "$STOP_REASON")
+        log "DECIDE $STOP_REASON restarts=$RESTARTS exitCode=$EXIT_CODE"
+        break
+      fi
+      BACKOFF=$(backoff_for "$NET_RETRIES")
+      [ "$BACKOFF" -lt $((REMAIN * 60)) ] || BACKOFF=$((REMAIN * 60))
+      log "STARTUP_NET_RETRY n=$NET_RETRIES backoff=${BACKOFF}s restarts=$RESTARTS node=${CUR_NODE:-none}"
+      notify "第 $SEG_INDEX 段启动遇网络错误，${BACKOFF} 秒后第 $NET_RETRIES 次重试"
+      sleep "$BACKOFF"
+      continue
+    fi
+    STOP_REASON="startup-check-failed"
+    EXIT_CODE=$(rc_for_stop startup-check-failed)
+    log "STARTUP_GIVE_UP kind=$KIND netRetries=$NET_RETRIES exitCode=$EXIT_CODE"
+    notify "第 $SEG_INDEX 段 3 分钟没跑起来（kind=$KIND，网络重试 $NET_RETRIES 次），已停止"
     break
   fi
   log "SEG_RUNNING n=$SEG_INDEX log=$SEG_LOG"
