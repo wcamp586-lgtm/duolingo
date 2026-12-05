@@ -1540,6 +1540,8 @@ async function main() {
         seenSessions.add(cached.id);
         console.log('SESSION_CACHED type=' + cached.type + ' n=' + cached.challenges.length);
       }
+      // 基线必须在点「开始」之前采集：solve() 内抛的超时/故事 no-change 也要能拿它复判。
+      attemptBaseline = null;
       try {
       const nextLevel = levelAt(progress.course, slot.sectionIndex, slot.unitIndex, slot.levelIndex + 1);
       const entry = mode === 'normal' ? await prepareNormal(page, checkBeforeEntry, slot, level, bindTarget, nextLevel) : await prepareByNode(page, slot, checkBeforeEntry);
@@ -1551,6 +1553,13 @@ async function main() {
         lessonSlot = entry.nextSlot;
         console.log('RADIO_SWITCH_TARGET target=' + lessonSlot.id + ' type=' + lessonSlot.type);
       }
+      // 作答目标已确定（含电台跳过切到后继）：此刻采集基线，id 必须等于真正要作答的节点。
+      attemptBaseline = {
+        id: lessonSlot.id,
+        mode,
+        stateBefore: findCourseLevel(progress.course, lessonSlot)?.state ?? null,
+        sessionsBefore: nodeSessions(progress.course, lessonSlot),
+      };
       if (entry.button && !budget().mayStartNext) {
         logChains(progress.course); console.log('STOP ' + JSON.stringify(budget()));
         return;
@@ -1575,9 +1584,9 @@ async function main() {
 
       const before = progress.xp;
       const wantState = mode === 'normal' ? 'passed' : 'legendary';
-      const sessionsBefore = nodeSessions(progress.course, lessonSlot);
-      const stateBefore = findCourseLevel(progress.course, lessonSlot)?.state;
-      attemptBaseline = { id: lessonSlot.id, mode, stateBefore, sessionsBefore };
+      const base = attemptBaseline && attemptBaseline.id === lessonSlot.id ? attemptBaseline : null;
+      const sessionsBefore = (base && base.sessionsBefore) || nodeSessions(progress.course, lessonSlot);
+      const stateBefore = (base && base.stateBefore) || findCourseLevel(progress.course, lessonSlot)?.state;
       for (let attempt = 0; attempt < 3; attempt++) {
         progress = await readProgress(lessonSlot);
         const levelState = findCourseLevel(progress.course, lessonSlot)?.state;

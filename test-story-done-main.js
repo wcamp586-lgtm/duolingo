@@ -90,14 +90,19 @@ async function main() {
     playwright: { chromium: { launchPersistentContext: async () => ctx } },
     'node:path': path,
     'node:fs': { existsSync: () => false, readFileSync: () => '' },
-    './automation-policy.js': {
-      planNormal: () => [slot],
-      planCourse: () => ({ candidates: [] }),
-      stopDecision: () => ({ action: 'continue', reasons: [], xpGain: 0, elapsedMs: 0, mayStartNext: true }),
-      createRetryTracker: () => ({ fail: () => ({ attempts: 1, action: 'retry', stop: null, streak: 1, totalAttempts: 1 }), ok: () => {}, attempts: new Map(), skipped: new Set() }),
-      storyCoverAction: () => null,
-      shouldClickSplash: () => false,
-    },
+    // 用真实 policy，只覆盖计划/预算：复判逻辑（recheckOutcome/settleOutcome）必须与生产一致
+    './automation-policy.js': (() => {
+      const real = require('./automation-policy.js');
+      return {
+        ...real,
+        planNormal: () => [slot],
+        planCourse: () => ({ candidates: [] }),
+        stopDecision: () => ({ action: 'continue', reasons: [], xpGain: 0, elapsedMs: 0, mayStartNext: true }),
+        createRetryTracker: () => ({ fail: () => ({ attempts: 1, action: 'retry', stop: null, streak: 1, totalAttempts: 1 }), ok: () => {}, attempts: new Map(), skipped: new Set() }),
+        storyCoverAction: () => null,
+        shouldClickSplash: () => false,
+      };
+    })(),
     './core.js': require('./core.js'),
     './story-runner.js': { step: async () => ({ status: 'done' }) },
     './radio-tap.js': { run: async () => ({ status: 'not-match' }), readButtons: async () => null, waitPairing: async () => false },
