@@ -311,10 +311,18 @@ bash run-long.sh 1 99 --notify-test        # 只测通知链路，不刷课
 | 31 | `startup-check-failed` | 段启动 3 分钟内没有 `RUN_START`+`ENTRY` | 不重启 |
 | 32 | `profile-busy-before-start` / `profile-busy-between-segments` | `profile/` 被占用 | 不重启 |
 | 33 | `unexpected-exit-<code>` | 段以未约定退出码结束 | 不重启 |
+| 34 | `short-segments` | 连续 2 段各自跑不到 5 分钟 | 不重启 |
+| 35 | `restart-limit` | 整轮重启已达 12 次 | 不重启 |
 | 1 | `no-system-chrome` | 找不到系统 Chrome | 不重启 |
 | 130 / 143 | `signal-SIGINT` / `signal-SIGTERM` | Ctrl-C / kill | — |
 
 段内（`run-french-cycle.js` / `auto-runner.js`）：0 正常、10 节点级阻塞、20 账号安全、30 停滞看门狗。
+
+### 重启保护
+
+- 整轮最多重启 **12 次**（第 13 次请求重启时停止，rc 35 `restart-limit`）。
+- **连续 2 段**各自运行不到 **5 分钟**就停（rc 34 `short-segments`），防止「起来就死」的循环；跑够 5 分钟会清零连续短段计数。
+- 每次 `SEG_END` 都记录 `secs=<段时长>`，`DECIDE restart-same` 记录 `restarts=/shortStreak=/segSecs=`。
 
 ### 阻塞键
 

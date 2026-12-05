@@ -48,9 +48,18 @@ rc_for_stop() {
     startup-check-failed) echo 31 ;;
     profile-busy-before-start|profile-busy-between-segments) echo 32 ;;
     unexpected-exit-*) echo 33 ;;
+    short-segments) echo 34 ;;
+    restart-limit) echo 35 ;;
     no-system-chrome) echo 1 ;;
     *) echo 1 ;;
   esac
+}
+
+# 重启保护：整轮最多重启 12 次；连续 2 段各自跑不到 5 分钟就停（防止「起来就死」的循环）。
+restart_guard() { # restarts shortStreak
+  if [ "${2:-0}" -ge 2 ]; then echo "stop:short-segments"; return; fi
+  if [ "${1:-0}" -gt 12 ]; then echo "stop:restart-limit"; return; fi
+  echo ok
 }
 
 # 阻塞键解析：取段日志最后一条 BLOCK_KEY，拼成 <节点id>@<状态>；没有就返回空。
@@ -95,6 +104,11 @@ if [ "$SELF_TEST" = "--self-test" ]; then
   check "退出码：启动检查失败 → 31" 31 "$(rc_for_stop startup-check-failed)"
   check "退出码：profile 被占 → 32" 32 "$(rc_for_stop profile-busy-between-segments)"
   check "退出码：段异常退出 → 33" 33 "$(rc_for_stop unexpected-exit-7)"
+  check "退出码：连续短段 → 34" 34 "$(rc_for_stop short-segments)"
+  check "退出码：重启上限 → 35" 35 "$(rc_for_stop restart-limit)"
+  check "重启保护：第 12 次重启仍允许" ok "$(restart_guard 12 0)"
+  check "重启保护：第 13 次重启 → 停" stop:restart-limit "$(restart_guard 13 0)"
+  check "重启保护：连续 2 段 < 5 分钟 → 停" stop:short-segments "$(restart_guard 2 2)"
   check "首次启动需要复制到 runs/" ok "$(needs_copy 0 && echo ok || echo fail)"
   check "副本内 RUN_LONG_COPY=1 不再复制自己" fail "$(needs_copy 1 && echo ok || echo fail)"
   rm -rf "$tmpd"
@@ -115,6 +129,8 @@ TS=$(date +%Y%m%d-%H%M%S)
 DEADLINE=$(( $(date +%s) + TOTAL_MIN * 60 ))
 STOP_REASON=""
 EXIT_CODE=0
+RESTARTS=0
+SHORT_STREAK=0
 LAST_NODE=""
 SEG_INDEX=0
 LAST_SETTLEMENT=""
@@ -212,6 +228,7 @@ while :; do
   SEG_INDEX=$(( SEG_INDEX + 1 ))
   log "SEG_START n=$SEG_INDEX min=$SEG fromUnit=$FROM_UNIT"
 
+  SEG_START_TS=$(date +%s)
   SEG_OUT="/tmp/duo-long-seg-$TS-$SEG_INDEX.out"
   node run-french-cycle.js "$SEG" "$FROM_UNIT" >"$SEG_OUT" 2>&1 &
   CHILD_PID=$!
@@ -239,6 +256,7 @@ while :; do
   log "SEG_RUNNING n=$SEG_INDEX log=$SEG_LOG"
 
   wait "$CHILD_PID"; CODE=$?
+  SEG_SECS=$(( $(date +%s) - SEG_START_TS ))
   CHILD_PID=""
   LAST_SETTLEMENT=$(grep '^SETTLED ' "$SEG_LOG" 2>/dev/null | tail -1)
   LAST_ENTRY=$(grep '^ENTRY ' "$SEG_LOG" 2>/dev/null | tail -1)
@@ -246,13 +264,22 @@ while :; do
   # 阻塞键 = 节点 id + 阻塞时的节点状态（runner 打的 BLOCK_KEY）；状态推进了就算不同阻塞，重新计数。
   CUR_KEY=$(block_key_from_log "$SEG_LOG")
   CUR_NODE=${CUR_KEY:-${CUR_POS:-$LAST_NODE}}
-  log "SEG_END n=$SEG_INDEX code=$CODE node=${CUR_NODE:-none} key=${CUR_KEY:-none}"
+  log "SEG_END n=$SEG_INDEX code=$CODE secs=$SEG_SECS node=${CUR_NODE:-none} key=${CUR_KEY:-none}"
 
   ACTION=$(decide_next "$CODE" "$CUR_NODE" "$LAST_NODE")
   case "$ACTION" in
     continue) log "DECIDE continue" ;;
     restart-same)
-      log "DECIDE restart-same node=${CUR_NODE:-none}"
+      RESTARTS=$((RESTARTS + 1))
+      if [ "$SEG_SECS" -lt 300 ]; then SHORT_STREAK=$((SHORT_STREAK + 1)); else SHORT_STREAK=0; fi
+      GUARD=$(restart_guard "$RESTARTS" "$SHORT_STREAK")
+      if [ "$GUARD" != "ok" ]; then
+        STOP_REASON="${GUARD#stop:}"
+        EXIT_CODE=$(rc_for_stop "$STOP_REASON")
+        log "DECIDE $STOP_REASON restarts=$RESTARTS shortStreak=$SHORT_STREAK segSecs=$SEG_SECS exitCode=$EXIT_CODE"
+        break
+      fi
+      log "DECIDE restart-same restarts=$RESTARTS shortStreak=$SHORT_STREAK segSecs=$SEG_SECS node=${CUR_NODE:-none}"
       LAST_NODE="$CUR_NODE"
       if ! wait_profile_free; then
         STOP_REASON="profile-busy-between-segments"
