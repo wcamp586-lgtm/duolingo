@@ -207,7 +207,17 @@ async function solve(page, target, check) {
         const result = await lessonRunner.step(page, session, check, lexemes);
         if (result.status === 'waiting') {
           feedbackSince ??= Date.now();
-          if (Date.now() - feedbackSince > 30000) throw new Error('等待普通课反馈或结算超时');
+          if (Date.now() - feedbackSince > 30000) {
+            await dumpSettleTimeoutDiag(page, {
+              phase: 'lesson-feedback-timeout',
+              feedbackSince,
+              feedbackSinceNote: '毫秒时间戳',
+              answered,
+              target: (target && target.slot && target.slot.id) || null,
+              targetType: (target && target.slot && target.slot.type) || null,
+            }).catch(() => null);
+            throw new Error('等待普通课反馈或结算超时');
+          }
         } else {
           feedbackSince = null;
         }
@@ -1132,10 +1142,27 @@ async function prepareNormal(page, check, slot, level, onTarget, nextLevel) {
 }
 
 // 无人值守卡住时落诊断：截图 + URL + DOM 摘要 + 当前 session 题目概况，供事后判断原因。
+// 诊断根目录可用 DUO_DIAG_DIR 覆盖（测试用），生产默认 diag/
+const DIAG_ROOT = process.env.DUO_DIAG_DIR || path.join(__dirname, 'diag');
+
+// 最近请求登记（只记方法/路径/状态/失败原因，不记 body 和凭据）：结算超时诊断用。
+const recentRequests = [];
+const RECENT_MAX = 300;
+function noteRequest(entry) {
+  try {
+    recentRequests.push({ at: Date.now(), ...entry });
+    while (recentRequests.length > RECENT_MAX) recentRequests.shift();
+  } catch (e) {}
+}
+
+function nowIso() {
+  try { return new Date().toISOString(); } catch (e) { return String(Date.now()); }
+}
+
 async function writeDiag(page, reason, context = {}) {
-  const dir = path.join(__dirname, 'diag', new Date().toISOString().replace(/[:.]/g, '-'));
+  const dir = path.join(DIAG_ROOT, nowIso().replace(/[:.]/g, '-'));
   try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
-  const info = { at: new Date().toISOString(), reason, url: page.url(), ...context };
+  const info = { at: nowIso(), reason, url: page.url(), ...context };
   try { await page.screenshot({ path: path.join(dir, 'screen.png'), timeout: 5000 }); } catch (e) {}
   try {
     info.body = await page.evaluate(() => (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 2000));
@@ -1146,6 +1173,30 @@ async function writeDiag(page, reason, context = {}) {
   try { fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify(info, null, 1)); } catch (e) {}
   console.log('DIAG_WRITTEN ' + dir);
   return dir;
+}
+
+// 结算超时取证（2026-12-05）：只落盘，不改超时逻辑。
+// 记录：截图、可见按钮与 data-test、URL、最近 60 秒发往 duolingo 的请求（路径/状态/失败原因），
+// 并把「课程结束提交结果」最可能的请求单独列出来（/sessions/、/complete、/lesson 等）。
+async function dumpSettleTimeoutDiag(page, extra = {}) {
+  try {
+  const now = Date.now();
+  const recent = recentRequests
+    .filter((r) => now - r.at <= 60000)
+    .map((r) => ({
+      secAgo: Math.round((now - r.at) / 1000),
+      method: r.method || '',
+      path: r.path || '',
+      status: r.status ?? null,
+      error: r.error || null,
+    }));
+  const submitCandidates = recent
+    .filter((r) => /\/sessions?\/|\/complete|\/lesson|\/challenges?\//i.test(r.path))
+    .slice(-10);
+  return await writeDiag(page, 'settle-timeout', { ...extra, recentRequests: recent, submitCandidates });
+  } catch (e) {
+    return null;
+  }
 }
 
 async function main() {
@@ -1271,9 +1322,21 @@ async function main() {
       console.log('STORY_JS_ERROR ' + (err && err.name ? err.name : 'Error') + ' ' + String(err && err.message || '').slice(0, 100));
     });
   }
+  // 请求失败（连接被重置/超时）也要留痕，结算超时时能看出提交请求有没有发出去
+  page.on('requestfailed', (request) => {
+    try {
+      const u = new URL(request.url());
+      if (u.origin !== ORIGIN) return;
+      const failure = request.failure();
+      noteRequest({ method: request.method(), path: u.pathname, error: (failure && failure.errorText) || 'failed' });
+    } catch (e) {}
+  });
   page.on('response', async response => {
     const url = new URL(response.url());
     const onSite = url.origin === ORIGIN;
+    if (onSite) {
+      try { noteRequest({ method: response.request().method(), path: url.pathname, status: response.status() }); } catch (e) {}
+    }
     const story = url.hostname === 'stories.duolingo.com' && url.pathname.startsWith('/api2/stories/');
     const user = onSite && url.pathname.match(/^\/2023-05-23\/users\/(\d+)$/);
     const session = onSite && /^\/2023-05-23\/sessions(?:\/|$)/.test(url.pathname);
@@ -1832,4 +1895,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { solve, prepareDeferredRadio, prepareByStoryNode, storyUiSig, finishStory };
+module.exports = { solve, prepareDeferredRadio, prepareByStoryNode, storyUiSig, finishStory, noteRequest, dumpSettleTimeoutDiag, recentRequests };
